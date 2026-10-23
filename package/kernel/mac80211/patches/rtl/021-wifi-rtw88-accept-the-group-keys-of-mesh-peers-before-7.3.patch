@@ -1,0 +1,58 @@
+From: Grische <github@grische.xyz>
+Date: Fri, 13 Nov 2026 23:10:39 +0100
+Subject: [PATCH] wifi: rtw88: accept the group keys of mesh peers on cfg80211 before 7.3
+
+cfg80211 before commit 8ff047b9c7b2 ("wifi: cfg80211: clarify and
+tighten key checks") refuses a group key with a peer address unless the
+driver sets WIPHY_FLAG_IBSS_RSN. A secured mesh installs such a key for
+every peer. Without it the peering still completes, but the group
+frames of the peers cannot be decrypted, so no path is found and no
+traffic passes.
+
+Set the flag on the 8822C, where mesh point is advertised. The flag
+also lets an IBSS use RSN. The CAM finds group keys by their key index
+only, so the own group key of an IBSS interface would be applied to the
+group frames of every peer. Leave the TKIP and CCMP group keys of an
+IBSS interface to software crypto, as is done for mesh.
+
+This patch is for backports before 7.3 only and is not meant for
+upstream. With 8ff047b9c7b2 a mesh no longer needs the flag.
+
+Signed-off-by: Grische <github@grische.xyz>
+---
+ drivers/net/wireless/realtek/rtw88/mac80211.c | 10 ++++++++++
+ drivers/net/wireless/realtek/rtw88/main.c     |  4 ++++
+ 2 files changed, 14 insertions(+)
+
+--- a/drivers/net/wireless/realtek/rtw88/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw88/mac80211.c
+@@ -621,6 +621,16 @@ static int rtw_ops_set_key(struct ieee80
+ 	if (vif->type == NL80211_IFTYPE_MESH_POINT)
+ 		return -EOPNOTSUPP;
+ 
++	/* The flag also allows RSN in an IBSS. The CAM finds group keys
++	 * by key index only, so leave the group keys of an IBSS interface
++	 * to software crypto as well.
++	 */
++	if (vif->type == NL80211_IFTYPE_ADHOC &&
++	    (key->cipher == WLAN_CIPHER_SUITE_TKIP ||
++	     key->cipher == WLAN_CIPHER_SUITE_CCMP) &&
++	    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
++		return -EOPNOTSUPP;
++
+ 	switch (key->cipher) {
+ 	case WLAN_CIPHER_SUITE_WEP40:
+ 		hw_key_type = RTW_CAM_WEP40;
+--- a/drivers/net/wireless/realtek/rtw88/main.c
++++ b/drivers/net/wireless/realtek/rtw88/main.c
+@@ -2300,6 +2300,10 @@ int rtw_register_hw(struct rtw_dev *rtwd
+ 		hw->wiphy->n_iface_combinations = ARRAY_SIZE(rtw_iface_combs);
+ 		/* Mesh point was tested on this chip only. */
+ 		hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
++		/* cfg80211 before 7.3 accepts the group keys of mesh peers
++		 * only with this flag.
++		 */
++		hw->wiphy->flags |= WIPHY_FLAG_IBSS_RSN;
+ 	}
+ 
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);

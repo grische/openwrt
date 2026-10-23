@@ -1,0 +1,366 @@
+From f8d36d6c46dbe336f4d0c82721c76dbe332d037e Mon Sep 17 00:00:00 2001
+From: Christian Schmidbauer <opensource@grische.xyz>
+Date: Fri, 23 Oct 2026 16:00:28 +0200
+Subject: [PATCH] wifi: rtw88: add 802.11s mesh point support
+
+Commit 2ccb8e6ce8a4 ("wifi: rtw88: remove unsupported interface type
+of mesh point") removed the mesh point interface type from rtw88. The
+mesh code had never been made to work. Parts of the mesh setup are still
+in place. A mesh interface gets the AP net type, the beacon function and
+a beacon in the reserved page, just like an AP interface. Several pieces
+are missing.
+
+mac80211 does not call start_ap and stop_ap for a mesh interface. It
+enables the beacon when it joins a mesh and disables it when it leaves.
+The driver therefore never sets ap_active for mesh, never widens the
+ATIM window and never runs the calibration. The reserved page code also
+gathers the beacon of a mesh interface before it joins a mesh. mac80211
+has no beacon for it at that point, so the reserved page download fails.
+mac80211 also disables the beacon for off-channel work, such as a
+software scan or a remain-on-channel, and enables it again afterwards.
+These calls alone therefore do not tell when a mesh starts and ends.
+
+Only port 0 sends beacons. The driver moves an AP interface to port 0,
+but not a mesh interface. A mesh interface that is the only interface
+gets port 0 anyway.
+
+A mesh peer puts its own address into the BSSID field of its beacons.
+The driver sets BIT_CBSSID_BCN after every scan. The hardware then drops
+the beacons of the peers. mac80211 needs them to discover peers and to
+learn their capabilities. mac80211 sets FIF_OTHER_BSS while a mesh
+interface is joined. The Realtek vendor driver clears the BSSID check
+while a mesh interface is up as well.
+
+The RX path updates the RSSI of a station only for frames that carry
+the BSSID of the interface. A mesh interface has no BSSID, so the RSSI
+of every peer stays at zero. The firmware rate adaptation and DIG work
+with that value. The CFO tracking matches frames by BSSID as well, so it
+never adjusts the crystal for mesh peers. Without the BSSID check, on
+the other hand, the beacons of all networks on the channel would count
+as beacons of the interface.
+
+The security CAM finds group keys only by their key index. Each mesh
+peer protects its group frames with its own group key. mac80211 already
+handles these peer keys in software, because rtw88 does not support per
+station group keys. The group key of the local mesh interface would
+still sit in the CAM, and the hardware would apply it to the group
+frames of the peers. The group key of a station interface on the same
+radio would be applied to them in the same way.
+
+Advertise NL80211_IFTYPE_MESH_POINT on the 8822C, which is the only
+chip this was tested on. Leave it out of the interface combination, so
+that cfg80211 allows a mesh interface only as the single interface on
+the radio, as it does for IBSS. Use software crypto for all keys of a
+mesh interface.
+
+Do the AP setup when mac80211 enables the beacon of a mesh interface.
+Keep it while the beacon is paused for off-channel work, as for an AP
+interface, and only download the beacon again when the pause ends. Undo
+the AP setup when the mesh interface becomes idle, which it does when
+mac80211 releases the channel after leaving the mesh, also during a
+scan. Until then ap_active stays set without a beacon, which is the same
+short window an AP interface has before stop_ap. A restart of the
+hardware resets the AP setup, so clear ap_active when mac80211 starts
+the hardware. The setup is then repeated when the beacon is enabled
+again, also when a pause delays that until after the restart. Treat a
+mesh interface like an AP interface for the port switch and the reserved
+page.
+
+Keep the BSSID check off while FIF_OTHER_BSS is set, also at the end of
+a hardware or software scan. When mac80211 drops FIF_OTHER_BSS after
+leaving the mesh, turn the beacon BSSID check back on, unless
+FIF_BCN_PRBRESP_PROMISC is still set. For a mesh interface, use only
+the frames of known peers for the RX statistics, the RSSI and the CFO
+tracking.
+
+This makes 802.11s mesh point available on the 8822C. A mesh interface
+next to an AP interface would need a second beacon, but the driver
+keeps a single beacon in the reserved page and beacons only on port 0.
+
+This was tested on a NanoPi R2S Plus with an RTL8822CS on SDIO at
+50 MHz, with the driver from backports 7.2 and an ath10k peer on
+channel 36 at 80 MHz. An open mesh reached ESTAB on both sides, also
+after scans and after each of eight leave and join cycles. Ping took
+2 to 10 ms, and iperf3 reached 55 to 61 Mbit/s towards the board and
+27 Mbit/s from it. A mesh with SAE reached 46 Mbit/s towards the
+board and 28 Mbit/s from it with all keys in software. cfg80211 in
+backports 7.2 predates commit 8ff047b9c7b2 ("wifi: cfg80211: clarify
+and tighten key checks"), so that run needed WIPHY_FLAG_IBSS_RSN for
+the group keys of the peer. A station or AP interface next to the
+mesh interface was refused in either order. The mesh recovered from a
+firmware restart. After a restart during a remain-on-channel the AP
+setup was repeated when the pause ended, which it was not without the
+ap_active change. Since mac80211 currently loses the end of a
+software remain-on-channel over a restart, a second remain-on-channel
+request was used to bring it back. AP and station mode performed as
+without the patch.
+
+An earlier form of this patch also ran floods of 50 and 200 broadcast
+frames per second, a 10 minute soak and batman-adv with BATMAN_V
+without TX page shortage, beacon download failure or lost peering.
+
+Signed-off-by: Christian Schmidbauer <opensource@grische.xyz>
+(cherry picked from commit e9a6aa15418fa266553560629834d889a6facc9f)
+---
+ drivers/net/wireless/realtek/rtw88/fw.c       | 11 ++-
+ drivers/net/wireless/realtek/rtw88/mac80211.c | 87 ++++++++++++++++---
+ drivers/net/wireless/realtek/rtw88/main.c     | 11 ++-
+ drivers/net/wireless/realtek/rtw88/phy.c      | 11 ++-
+ drivers/net/wireless/realtek/rtw88/rx.c       | 12 ++-
+ 5 files changed, 112 insertions(+), 20 deletions(-)
+
+--- a/drivers/net/wireless/realtek/rtw88/fw.c
++++ b/drivers/net/wireless/realtek/rtw88/fw.c
+@@ -1576,8 +1576,9 @@ static void rtw_build_rsvd_page_iter(voi
+ 	struct rtw_vif *rtwvif = (struct rtw_vif *)vif->drv_priv;
+ 	struct rtw_rsvd_page *rsvd_pkt;
+ 
+-	/* AP not yet started, don't gather its rsvd pages */
+-	if (vif->type == NL80211_IFTYPE_AP && !rtwdev->ap_active)
++	/* AP or mesh not yet started, don't gather its rsvd pages */
++	if ((vif->type == NL80211_IFTYPE_AP ||
++	     vif->type == NL80211_IFTYPE_MESH_POINT) && !rtwdev->ap_active)
+ 		return;
+ 
+ 	list_for_each_entry(rsvd_pkt, &rtwvif->rsvd_page_list, vif_list) {
+@@ -2278,7 +2279,11 @@ void rtw_hw_scan_complete(struct rtw_dev
+ 	if (!vif)
+ 		return;
+ 
+-	rtwdev->hal.rcr |= BIT_CBSSID_BCN;
++	/* BIT_AAP is set while mac80211 asks for FIF_OTHER_BSS, which
++	 * a mesh interface does to receive the beacons of its peers.
++	 */
++	if (!(rtwdev->hal.rcr & BIT_AAP))
++		rtwdev->hal.rcr |= BIT_CBSSID_BCN;
+ 	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
+ 
+ 	rtw_core_scan_complete(rtwdev, vif, true);
+--- a/drivers/net/wireless/realtek/rtw88/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw88/mac80211.c
+@@ -56,6 +56,11 @@ static int rtw_ops_start(struct ieee8021
+ 	int ret;
+ 
+ 	mutex_lock(&rtwdev->mutex);
++	/* Powering off the chip resets the AP setup. After a restart or a
++	 * resume, mac80211 calls start_ap again for an AP interface, and a
++	 * mesh interface repeats the setup when its beacon is enabled.
++	 */
++	rtwdev->ap_active = false;
+ 	ret = rtw_core_start(rtwdev);
+ 	mutex_unlock(&rtwdev->mutex);
+ 
+@@ -305,8 +310,13 @@ static void rtw_ops_configure_filter(str
+ 		else
+ 			rtwdev->hal.rcr &= ~(BIT_AAP);
+ 	}
+-	if (changed_flags & FIF_BCN_PRBRESP_PROMISC) {
+-		if (*new_flags & FIF_BCN_PRBRESP_PROMISC)
++	/* mac80211 sets FIF_OTHER_BSS while a mesh interface is joined.
++	 * Mesh peers put their own address into the BSSID field, so do
++	 * not filter by BSSID then. Check the BSSID of beacons again once
++	 * neither flag is set.
++	 */
++	if (changed_flags & (FIF_BCN_PRBRESP_PROMISC | FIF_OTHER_BSS)) {
++		if (*new_flags & (FIF_BCN_PRBRESP_PROMISC | FIF_OTHER_BSS))
+ 			rtwdev->hal.rcr &= ~(BIT_CBSSID_BCN | BIT_CBSSID_DATA);
+ 		else
+ 			rtwdev->hal.rcr |= BIT_CBSSID_BCN;
+@@ -369,6 +379,26 @@ static void rtw_conf_tx(struct rtw_dev *
+ 		__rtw_conf_tx(rtwdev, rtwvif, ac);
+ }
+ 
++static void __rtw_start_ap(struct rtw_dev *rtwdev)
++{
++	const struct rtw_chip_info *chip = rtwdev->chip;
++
++	rtw_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
++	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_AP);
++	rtwdev->ap_active = true;
++	rtw_store_op_chan(rtwdev, true);
++	chip->ops->phy_calibration(rtwdev);
++}
++
++static void __rtw_stop_ap(struct rtw_dev *rtwdev)
++{
++	rtw_write32_clr(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
++	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_DEFAULT);
++	rtwdev->ap_active = false;
++	if (!rtw_core_check_sta_active(rtwdev))
++		rtw_clear_op_chan(rtwdev);
++}
++
+ static void rtw_ops_bss_info_changed(struct ieee80211_hw *hw,
+ 				     struct ieee80211_vif *vif,
+ 				     struct ieee80211_bss_conf *conf,
+@@ -384,6 +414,38 @@ static void rtw_ops_bss_info_changed(str
+ 
+ 	rtw_leave_lps_deep(rtwdev);
+ 
++	/* mac80211 does not call start_ap and stop_ap for mesh.
++	 *
++	 * Joining a mesh enables the beacon together with
++	 * BSS_CHANGED_BEACON, and so does a restart of the hardware. Do
++	 * the AP setup then, before the beacon is downloaded below.
++	 *
++	 * Off-channel work, such as a software scan or a remain-on-channel,
++	 * disables the beacon and enables it again without
++	 * BSS_CHANGED_BEACON. Keep the AP setup, like for an AP interface,
++	 * for which only BIT_EN_BCNQ_DL is toggled below. Download the
++	 * beacon again on return. If the hardware was restarted in the
++	 * meantime, rtw_ops_start() has cleared ap_active, and the AP
++	 * setup is done again as well.
++	 *
++	 * Leaving the mesh disables the beacon and then releases the
++	 * channel. Mesh is the only interface on the radio, so the
++	 * interface becomes idle then. Undo the AP setup at that point,
++	 * if it was done. Until then ap_active stays set, although
++	 * mac80211 has already dropped the beacon. An AP interface has
++	 * the same short window, because mac80211 drops and disables its
++	 * beacon before it calls stop_ap.
++	 */
++	if (vif->type == NL80211_IFTYPE_MESH_POINT &&
++	    changed & BSS_CHANGED_BEACON_ENABLED && conf->enable_beacon) {
++		if (!rtwdev->ap_active || changed & BSS_CHANGED_BEACON)
++			__rtw_start_ap(rtwdev);
++		changed |= BSS_CHANGED_BEACON;
++	}
++	if (vif->type == NL80211_IFTYPE_MESH_POINT &&
++	    changed & BSS_CHANGED_IDLE && vif->cfg.idle && rtwdev->ap_active)
++		__rtw_stop_ap(rtwdev);
++
+ 	if (changed & BSS_CHANGED_ASSOC) {
+ 		rtw_vif_assoc_changed(rtwvif, conf);
+ 		if (vif->cfg.assoc) {
+@@ -464,14 +526,9 @@ static int rtw_ops_start_ap(struct ieee8
+ 			    struct ieee80211_bss_conf *link_conf)
+ {
+ 	struct rtw_dev *rtwdev = hw->priv;
+-	const struct rtw_chip_info *chip = rtwdev->chip;
+ 
+ 	mutex_lock(&rtwdev->mutex);
+-	rtw_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
+-	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_AP);
+-	rtwdev->ap_active = true;
+-	rtw_store_op_chan(rtwdev, true);
+-	chip->ops->phy_calibration(rtwdev);
++	__rtw_start_ap(rtwdev);
+ 	mutex_unlock(&rtwdev->mutex);
+ 
+ 	return 0;
+@@ -484,11 +541,7 @@ static void rtw_ops_stop_ap(struct ieee8
+ 	struct rtw_dev *rtwdev = hw->priv;
+ 
+ 	mutex_lock(&rtwdev->mutex);
+-	rtw_write32_clr(rtwdev, REG_TCR, BIT_TCR_UPDATE_HGQMD);
+-	rtw_write16(rtwdev, REG_ATIMWND, ATIMWND_DEFAULT);
+-	rtwdev->ap_active = false;
+-	if (!rtw_core_check_sta_active(rtwdev))
+-		rtw_clear_op_chan(rtwdev);
++	__rtw_stop_ap(rtwdev);
+ 	mutex_unlock(&rtwdev->mutex);
+ }
+ 
+@@ -560,6 +613,14 @@ static int rtw_ops_set_key(struct ieee80
+ 	u8 hw_key_idx;
+ 	int ret = 0;
+ 
++	/* The CAM finds group keys by key index only. On a mesh
++	 * interface our own group key would be used to decrypt the
++	 * group frames of the peers, which use their own group keys.
++	 * Leave all mesh keys to software crypto.
++	 */
++	if (vif->type == NL80211_IFTYPE_MESH_POINT)
++		return -EOPNOTSUPP;
++
+ 	switch (key->cipher) {
+ 	case WLAN_CIPHER_SUITE_WEP40:
+ 		hw_key_type = RTW_CAM_WEP40;
+--- a/drivers/net/wireless/realtek/rtw88/main.c
++++ b/drivers/net/wireless/realtek/rtw88/main.c
+@@ -104,6 +104,11 @@ static struct ieee80211_rate rtw_ratetab
+ 	{.bitrate = 540, .hw_value = 0x0b,},
+ };
+ 
++/* Mesh point is left out on purpose, so that cfg80211 allows a mesh
++ * interface only as the single interface on the radio. The security CAM
++ * finds group keys by key index only and would apply the group key of a
++ * station interface to the group frames of the mesh peers.
++ */
+ static const struct ieee80211_iface_limit rtw_iface_limits[] = {
+ 	{
+ 		.max = 1,
+@@ -2293,6 +2298,8 @@ int rtw_register_hw(struct rtw_dev *rtwd
+ 	if (rtwdev->chip->id == RTW_CHIP_TYPE_8822C) {
+ 		hw->wiphy->iface_combinations = rtw_iface_combs;
+ 		hw->wiphy->n_iface_combinations = ARRAY_SIZE(rtw_iface_combs);
++		/* Mesh point was tested on this chip only. */
++		hw->wiphy->interface_modes |= BIT(NL80211_IFTYPE_MESH_POINT);
+ 	}
+ 
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
+@@ -2425,7 +2432,9 @@ void rtw_core_port_switch(struct rtw_dev
+ 	struct rtw_vif *rtwvif = (struct rtw_vif *)vif->drv_priv;
+ 	struct rtw_iter_port_switch_data iter_data;
+ 
+-	if (vif->type != NL80211_IFTYPE_AP || rtwvif->port == RTW_PORT_0)
++	if ((vif->type != NL80211_IFTYPE_AP &&
++	     vif->type != NL80211_IFTYPE_MESH_POINT) ||
++	    rtwvif->port == RTW_PORT_0)
+ 		return;
+ 
+ 	iter_data.rtwdev = rtwdev;
+--- a/drivers/net/wireless/realtek/rtw88/phy.c
++++ b/drivers/net/wireless/realtek/rtw88/phy.c
+@@ -667,11 +667,20 @@ static void rtw_phy_parsing_cfo_iter(voi
+ 	struct rtw_rx_pkt_stat *pkt_stat = iter_data->pkt_stat;
+ 	struct rtw_dm_info *dm_info = &rtwdev->dm_info;
+ 	struct rtw_cfo_track *cfo = &dm_info->cfo_track;
++	struct ieee80211_hdr *hdr = iter_data->hdr;
+ 	u8 *bssid = iter_data->bssid;
+ 	u8 i;
+ 
+-	if (!ether_addr_equal(vif->bss_conf.bssid, bssid))
++	/* A mesh interface has no BSSID to match. Use the frames of its
++	 * known peers instead.
++	 */
++	if (vif->type == NL80211_IFTYPE_MESH_POINT) {
++		if (!ieee80211_find_sta_by_ifaddr(rtwdev->hw, hdr->addr2,
++						  vif->addr))
++			return;
++	} else if (!ether_addr_equal(vif->bss_conf.bssid, bssid)) {
+ 		return;
++	}
+ 
+ 	for (i = 0; i < rtwdev->hal.rf_path_num; i++) {
+ 		cfo->cfo_tail[i] += pkt_stat->cfo_tail[i];
+--- a/drivers/net/wireless/realtek/rtw88/rx.c
++++ b/drivers/net/wireless/realtek/rtw88/rx.c
+@@ -109,17 +109,25 @@ static void rtw_rx_addr_match_iter(void
+ 	struct rtw_sta_info *si;
+ 	struct rtw_rx_pkt_stat *pkt_stat = iter_data->pkt_stat;
+ 	u8 *bssid = iter_data->bssid;
++	bool mesh = vif->type == NL80211_IFTYPE_MESH_POINT;
+ 
+-	if (!ether_addr_equal(vif->bss_conf.bssid, bssid))
++	/* A mesh interface has no BSSID to match. Mesh peers put their
++	 * own address into the BSSID field of their beacons. For a mesh
++	 * interface, use only the frames of known peers.
++	 */
++	if (!mesh && !ether_addr_equal(vif->bss_conf.bssid, bssid))
+ 		return;
+ 
+ 	if (!(ether_addr_equal(vif->addr, hdr->addr1) ||
+ 	      ieee80211_is_beacon(hdr->frame_control)))
+ 		return;
+ 
+-	rtw_rx_phy_stat(rtwdev, pkt_stat, hdr);
+ 	sta = ieee80211_find_sta_by_ifaddr(rtwdev->hw, hdr->addr2,
+ 					   vif->addr);
++	if (mesh && !sta)
++		return;
++
++	rtw_rx_phy_stat(rtwdev, pkt_stat, hdr);
+ 	if (!sta)
+ 		return;
+ 
