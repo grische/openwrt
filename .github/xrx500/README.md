@@ -99,7 +99,7 @@ assemble job lists them by job, including failed host builds.
 | -------------------------------------------- | ------------------------------------------------------------ |
 | `openwrt-<rev>-intel-mips-xrx500-targets`    | `targets/intel-mips/xrx500/` with the images, `packages/` (kernel modules and target packages), the SDK, the ImageBuilder, `profiles.json` and `sha256sums` |
 | `openwrt-<rev>-intel-mips-xrx500-packages`   | `packages/mips_24kc/<feed>/` for every feed                   |
-| `openwrt-<rev>-intel-mips-xrx500-report`     | `failed.txt`, `packages.tsv` with the job each feed package comes from, `weights.tsv` and `public-key.pem`, not meant for hosting |
+| `openwrt-<rev>-intel-mips-xrx500-report`     | `failed.txt`, `packages.tsv` with the file, job, name and source of each feed package, `weights.tsv` and `public-key.pem`, not meant for hosting |
 
 The first two unpack side by side into the directory `XRX500_REPO_URL` points
 at. Replace the previous tree rather than merging into it, or packages from
