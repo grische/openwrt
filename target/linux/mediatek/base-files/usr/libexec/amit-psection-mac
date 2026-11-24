@@ -1,0 +1,95 @@
+#!/usr/bin/env ucode
+'use strict';
+
+// Print the base MAC address stored in an AMIT P-section. D-Link devices
+// made by AMIT keep this section in the "Odm" partition. It has two headers
+// and a list of records:
+//
+//   0x00  section tag, 16 bytes, u16 magic 0x2b24 at 0x02
+//   0x10  CSXF header, 16 bytes, u16 magic 0x5343 at 0x10,
+//         u32 body_length at 0x14, u8 body_encoding at 0x18
+//   0x20  records: u32 csid, s16 size, u8 data[size]
+//
+// All fields are little endian. A record with a negative size has no data.
+// The list ends with csid 0 or at the end of the body. The section is at
+// most 16 KiB long. The base MAC address is the value of CSID 0x80004230.
+// Its offset depends on the size of the records before it.
+//
+// Usage: amit-psection-mac <file>
+
+import { open, stderr } from 'fs';
+
+const MAX_SIZE = 16384;
+const HEADER_SIZE = 32;
+const RECORD_SIZE = 6;
+const TAG_MAGIC = 0x2b24;
+const CSXF_MAGIC = 0x5343;
+const ENCODING_PLAIN = 0;
+const CSID_BEID = 0x80004230;
+
+const path = ARGV[0];
+
+function fail(msg) {
+	stderr.write(`amit-psection-mac: ${path}: ${msg}\n`);
+	exit(1);
+}
+
+if (path == null) {
+	stderr.write('Usage: amit-psection-mac <file>\n');
+	exit(1);
+}
+
+const f = open(path, 'r');
+if (!f)
+	fail('cannot open');
+
+const data = f.read(MAX_SIZE) ?? '';
+f.close();
+
+function u16(pos) {
+	return ord(data, pos) | ord(data, pos + 1) << 8;
+}
+
+function u32(pos) {
+	return u16(pos) | u16(pos + 2) << 16;
+}
+
+if (length(data) < HEADER_SIZE || u16(0x02) != TAG_MAGIC || u16(0x10) != CSXF_MAGIC)
+	fail('no P-section header');
+
+if (ord(data, 0x18) != ENCODING_PLAIN)
+	fail(`body encoding ${ord(data, 0x18)} not supported`);
+
+const body_end = HEADER_SIZE + u32(0x14);
+if (body_end > length(data))
+	fail(sprintf('body length 0x%x too large', u32(0x14)));
+
+for (let pos = HEADER_SIZE; body_end - pos >= RECORD_SIZE;) {
+	const csid = u32(pos);
+	if (csid == 0)
+		break;
+
+	let size = u16(pos + 4);
+	if (size >= 0x8000)
+		size = 0;
+
+	const value = pos + RECORD_SIZE;
+	if (size > body_end - value)
+		fail(sprintf('record at 0x%x ends after the body', pos));
+
+	if (csid == CSID_BEID) {
+		if (size != 6)
+			fail(sprintf('MAC address record at 0x%x has size %d', pos, size));
+
+		const mac = map([ 0, 1, 2, 3, 4, 5 ], (i) => ord(data, value + i));
+		if (mac[0] & 1 || (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0)
+			fail(sprintf('MAC address at 0x%x is not valid', value));
+
+		printf('%02x:%02x:%02x:%02x:%02x:%02x\n', ...mac);
+		exit(0);
+	}
+
+	pos = value + size;
+}
+
+fail('no MAC address record');
