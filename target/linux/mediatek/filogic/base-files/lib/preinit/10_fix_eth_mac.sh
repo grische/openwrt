@@ -29,6 +29,7 @@ preinit_set_mac_address() {
 		ip link set dev eth0 address "$addr"
 		ip link set dev eth1 address "$addr"
 		;;
+	dlink,aquila-pro-ai-m30-a1|\
 	dlink,aquila-pro-ai-m60-a1)
 		addr=$(mtd_get_mac_amit_psection Odm 2>/dev/kmsg)
 		[ -n "$addr" ] || return
