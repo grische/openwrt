@@ -6,6 +6,7 @@ PHYNBR=${DEVPATH##*/phy}
 
 . /lib/functions.sh
 . /lib/functions/system.sh
+. /lib/functions/mediatek.sh
 
 board=$(board_name)
 
@@ -125,6 +126,12 @@ case "$board" in
 	dlink,aquila-pro-ai-m30-a1)
 		addr=$(mtd_get_mac_binary "Odm" 0x81)
 		[ "$PHYNBR" = "1" ] && macaddr_add $addr 3 > /sys${DEVPATH}/macaddress
+		;;
+	dlink,aquila-pro-ai-m60-a1)
+		addr=$(mtd_get_mac_amit_psection Odm 2>/dev/kmsg)
+		[ -n "$addr" ] || exit 0
+		[ "$PHYNBR" = "0" ] && macaddr_add $addr 2 > /sys${DEVPATH}/macaddress
+		[ "$PHYNBR" = "1" ] && macaddr_add $addr 5 > /sys${DEVPATH}/macaddress
 		;;
 	glinet,gl-mt6000|\
 	glinet,gl-x3000|\

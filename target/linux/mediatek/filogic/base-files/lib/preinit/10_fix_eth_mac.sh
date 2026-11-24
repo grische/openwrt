@@ -1,4 +1,5 @@
 . /lib/functions/system.sh
+. /lib/functions/mediatek.sh
 
 preinit_set_mac_address() {
 	case $(board_name) in
@@ -27,6 +28,17 @@ preinit_set_mac_address() {
 		addr=$(mtd_get_mac_binary_ubi "Factory" 0x4)
 		ip link set dev eth0 address "$addr"
 		ip link set dev eth1 address "$addr"
+		;;
+	dlink,aquila-pro-ai-m60-a1)
+		addr=$(mtd_get_mac_amit_psection Odm 2>/dev/kmsg)
+		[ -n "$addr" ] || return
+		lan_mac=$(macaddr_add "$addr" 1)
+		ip link set dev eth0 address "$lan_mac"
+		ip link set dev lan1 address "$lan_mac"
+		ip link set dev lan2 address "$lan_mac"
+		ip link set dev lan3 address "$lan_mac"
+		ip link set dev lan4 address "$lan_mac"
+		ip link set dev internet address "$addr"
 		;;
 	mercusys,h90x-v1)
 		addr=$(get_mac_binary "/tmp/factory_data/default-mac" 0)
