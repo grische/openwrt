@@ -23,7 +23,9 @@ the shard that owns its source wins. The target job's copy comes next, then
 the copies of the other shards in the given order.
 
 The chosen copies go to <out-dir>/<feed>/. Each output line names the file of
-one chosen copy, relative to <out-dir>, and the tree it came from.
+one chosen copy, relative to <out-dir>, the tree it came from, the package's
+name and its source. The promotion compares the names and sources with those
+of the last promoted run.
 """
 
 import glob
@@ -115,13 +117,13 @@ def main():
             for name, src, f in read_feed(apk, root, d):
                 rank = (i > 0 or name not in in_image, owner.get(src) != tree, i)
                 if name not in best or rank < best[name][0]:
-                    best[name] = (rank, feed, d, f, tree)
+                    best[name] = (rank, feed, d, f, tree, src)
 
     count = {"image": 0, "owner": 0, "target": 0, "other": 0}
     for name in sorted(best):
-        rank, feed, d, f, tree = best[name]
+        rank, feed, d, f, tree, src = best[name]
         shutil.copy2(os.path.join(d, f), os.path.join(out, feed, f))
-        print("%s/%s\t%s" % (feed, f, tree))
+        print("%s/%s\t%s\t%s\t%s" % (feed, f, tree, name, src))
         count["image" if not rank[0] else "owner" if not rank[1]
               else "target" if not rank[2] else "other"] += 1
     print("%d packages, %d from the target job because an image holds them, "
