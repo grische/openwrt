@@ -1,10 +1,17 @@
 # xRX500 release build
 
 `.github/workflows/xrx500.yml` builds OpenWrt for the Intel MIPS xRX500 target
-(AVM FRITZ!Box 7560, 7580, 7583 VDSL, 7590, 7590 AX and 7590 AX v2) on every
-push to `intel-mips-xrx500-ci`. A run produces the images for all six boards,
-every kernel module, the SDK, the ImageBuilder and every package of the base,
-packages, luci, routing, telephony and video feeds, all signed with one key.
+(AVM FRITZ!Box 7560, 7580, 7583 VDSL, 7590, 7590 AX and 7590 AX v2). A run
+produces the images for all six boards, every kernel module, the SDK, the
+ImageBuilder and every package of the base, packages, luci, routing, telephony
+and video feeds, all signed with one key.
+
+The workflow only starts by dispatch. The weekly update starts it on each
+candidate, as described under "Keeping the branch current".
+
+```sh
+gh workflow run xrx500.yml -R grische/openwrt --ref intel-mips-xrx500-ci
+```
 
 The packages have to come from this build. This tree builds without MIPS16,
 while upstream's `mips_24kc` packages use it, so those die with a bus error on
@@ -12,13 +19,21 @@ these boards.
 
 ## Repository settings
 
-| Kind     | Name              | Value                                                                  |
-| -------- | ----------------- | ---------------------------------------------------------------------- |
-| Secret   | `XRX500_APK_KEY`  | The apk signing key, a PEM-encoded P-256 private key                   |
-| Variable | `XRX500_REPO_URL` | The URL the download tree is served from, e.g. `https://example.org/xrx500/snapshots` |
-| Variable | `XRX500_SHARDS`   | Optional. The number of package jobs, 20 by default                    |
+| Kind                            | Name              | Value                                                    |
+| ------------------------------- | ----------------- | -------------------------------------------------------- |
+| Environment                     | `xrx500-sign`     | Deployment branches `intel-mips-xrx500-ci` and `intel-mips-xrx500-ci-next` only |
+| Secret of `xrx500-sign`         | `XRX500_APK_KEY`  | The apk signing key, a PEM-encoded P-256 private key     |
+| Variable                        | `XRX500_REPO_URL` | The URL the download tree is served from, e.g. `https://example.org/xrx500/snapshots` |
+| Variable                        | `XRX500_SHARDS`   | Optional. The number of package jobs, 20 by default      |
 
-A run fails in its first minute if either of the first two is missing.
+A run fails in its first minute if the key or the URL is missing.
+
+The two jobs that sign run in the environment `xrx500-sign`, so only the CI
+branches get the key. The key must not also exist as a repository secret,
+because every branch could read that. A dispatch with `throwaway_key` builds
+any other branch, such as an AI candidate. It skips the environment and signs
+with a key made for that run. Its run name ends in "with a throwaway key", and
+the promotion never promotes such a run.
 
 Create the key once and keep a copy somewhere safe. Every image trusts exactly
 this key, so a new key means users have to reflash or install the new public
@@ -26,7 +41,7 @@ key by hand.
 
 ```sh
 openssl ecparam -name prime256v1 -genkey -noout -out xrx500-apk-key.pem
-gh secret set XRX500_APK_KEY -R grische/openwrt < xrx500-apk-key.pem
+gh secret set XRX500_APK_KEY -R grische/openwrt --env xrx500-sign < xrx500-apk-key.pem
 gh variable set XRX500_REPO_URL -R grische/openwrt --body https://example.org/xrx500/snapshots
 ```
 

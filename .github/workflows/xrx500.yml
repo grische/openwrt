@@ -2,13 +2,18 @@
 # (AVM FRITZ!Box 7560, 7580, 7583 VDSL, 7590, 7590 AX and 7590 AX v2) and to
 # install packages on them.
 # .github/xrx500/README.md describes the repository settings and the output.
+# The weekly update in xrx500-update.yml on the default branch starts it.
 
 name: xRX500 release build
+run-name: xRX500 release build of ${{ github.ref_name }}${{ inputs.throwaway_key && ' with a throwaway key' || '' }}
 
 on:
-  push:
-    branches:
-      - intel-mips-xrx500-ci
+  workflow_dispatch:
+    inputs:
+      throwaway_key:
+        description: Sign with a key made for this run, for a branch that may not use the signing key
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,8 +31,11 @@ jobs:
     name: Images, kernel modules, SDK and ImageBuilder
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    # The environment holds the signing key and limits it to the CI branches.
+    environment: ${{ !inputs.throwaway_key && 'xrx500-sign' || '' }}
     env:
       XRX500_REPO_URL: ${{ vars.XRX500_REPO_URL }}
+      XRX500_THROWAWAY_KEY: ${{ inputs.throwaway_key }}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       revision: ${{ steps.revision.outputs.revision }}
@@ -70,6 +78,17 @@ jobs:
         env:
           XRX500_APK_KEY: ${{ secrets.XRX500_APK_KEY }}
         run: '"$XRX500_CI/scripts/setup-key.sh" openwrt'
+
+      # assemble signs the feeds with the same key.
+      - name: Upload the throwaway key
+        if: ${{ inputs.throwaway_key }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: throwaway-key
+          path: |
+            openwrt/private-key.pem
+            openwrt/public-key.pem
+          retention-days: 1
 
       - name: Update and install the feeds
         working-directory: openwrt
@@ -242,6 +261,7 @@ jobs:
     if: ${{ !cancelled() && needs.target.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    environment: ${{ !inputs.throwaway_key && 'xrx500-sign' || '' }}
     env:
       ARTIFACT: openwrt-${{ needs.target.outputs.revision }}-intel-mips-xrx500
 
@@ -286,9 +306,17 @@ jobs:
           tar -I zstd -xf work/in/sdk-tarball/*.tar.zst -C work/in/sdk --strip-components=1
 
       - name: Install the signing key
+        if: ${{ !inputs.throwaway_key }}
         env:
           XRX500_APK_KEY: ${{ secrets.XRX500_APK_KEY }}
         run: '"$XRX500_CI/scripts/setup-key.sh" work/in/keys'
+
+      - name: Download the throwaway key
+        if: ${{ inputs.throwaway_key }}
+        uses: actions/download-artifact@v8
+        with:
+          name: throwaway-key
+          path: work/in/keys
 
       - name: Assemble, index and sign
         run: '"$XRX500_CI/scripts/assemble.sh" work/in work/out'
