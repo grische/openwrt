@@ -1,0 +1,244 @@
+# Rebases the xRX500 branches onto the latest OpenWrt snapshot once a week and
+# builds the result as a candidate. xrx500-promote.yml promotes a candidate
+# whose build succeeded.
+#
+# The logic lives in .github/xrx500/scripts on the CI branch, which this
+# workflow checks out at run time. .github/xrx500/README.md there describes
+# the cycle, the settings and the failure classes.
+
+name: xRX500 update
+
+on:
+  schedule:
+    # Mondays at 03:37 UTC. An odd minute, because many schedules start on
+    # the hour and GitHub delays those.
+    - cron: '37 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      pair:
+        description: The branch pair. "test" uses the branches with the test/ prefix.
+        type: choice
+        options:
+          - main
+          - test
+        default: main
+
+permissions: {}
+
+concurrency:
+  group: xrx500-update-${{ inputs.pair || 'main' }}
+  cancel-in-progress: false
+
+env:
+  XRX500_PREFIX: ${{ inputs.pair == 'test' && 'test/' || '' }}
+  CI_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-ci
+  NEXT_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-next
+  CI_NEXT_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-ci-next
+  RELEASE_TAG: ${{ inputs.pair == 'test' && 'test/' || '' }}xrx500-latest
+  XRX500_CI: ${{ github.workspace }}/ci/.github/xrx500
+
+jobs:
+  check:
+    name: Rebase, pin and check the candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+
+    steps:
+      - name: Check out the CI scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      - name: Prepare the runner
+        run: '"$XRX500_CI/scripts/prepare-runner.sh"'
+
+      - name: Check out OpenWrt
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: openwrt
+          fetch-depth: 0
+          persist-credentials: false
+
+      # prepare-runner.sh prunes every image, so the pull comes after it.
+      - name: Pull the tools container
+        run: docker pull -q ghcr.io/openwrt/tools:latest
+
+      - name: Download the last promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP" \
+            -p latest.json -p weights.tsv || echo "Nothing was promoted yet."
+
+      - name: Rebase, pin and check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XRX500_REPOSITORY: ${{ github.repository }}
+          XRX500_LATEST: ${{ runner.temp }}/latest.json
+          XRX500_WEIGHTS: ${{ runner.temp }}/weights.tsv
+        run: |
+          status=0
+          "$XRX500_CI/scripts/update-check.sh" openwrt out || status=$?
+          skip=$(sed -n 's/^SKIP=//p' out/result.env 2>/dev/null | tail -n1)
+          echo "skip=${skip:-no}" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: '[ ! -f out/summary.md ] || cat out/summary.md >> "$GITHUB_STEP_SUMMARY"'
+
+      - name: Upload the candidate
+        if: ${{ steps.check.outputs.skip == 'no' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-candidate
+          path: |
+            out/candidate.bundle
+            out/candidate.json
+          retention-days: 7
+
+      # A failed push needs the state of this job for its failure bundle.
+      - name: Upload the state
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-state
+          path: out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  push:
+    name: Push the candidate and start its build
+    needs: check
+    if: ${{ needs.check.outputs.skip == 'no' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: xrx500-push
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Create the push token
+        id: app
+        if: ${{ vars.XRX500_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.XRX500_APP_CLIENT_ID }}
+          private-key: ${{ secrets.XRX500_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+          permission-actions: write
+
+      - name: Check out the CI scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      # The candidate bundle needs the current main line and CI branch.
+      - name: Check out OpenWrt
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: openwrt
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the candidate
+        uses: actions/download-artifact@v8
+        with:
+          name: xrx500-candidate
+          path: candidate
+
+      - name: Push the candidate branches
+        env:
+          XRX500_PUSH_TOKEN: ${{ steps.app.outputs.token || secrets.XRX500_PUSH_TOKEN }}
+        run: |
+          git -C openwrt fetch -q "$GITHUB_WORKSPACE/candidate/candidate.bundle" '+refs/xrx500/*:refs/xrx500/*'
+          c=candidate/candidate.json
+          next=$(jq -r .next "$c")
+          ci_next=$(jq -r .ci_next "$c")
+          # The bundle leaves out a branch that did not change.
+          git -C openwrt cat-file -e "$next^{commit}"
+          git -C openwrt cat-file -e "$ci_next^{commit}"
+          mkdir -p push-state
+          "$XRX500_CI/scripts/push-refs.sh" openwrt push-state/failure.env \
+            "$next:$NEXT_BRANCH:$(jq -r .next_old "$c")" \
+            "$ci_next:$CI_NEXT_BRANCH:$(jq -r .ci_next_old "$c")"
+          jq --argjson id "$GITHUB_RUN_ID" '. + {update_run_id: $id}' "$c" > pending.json
+
+      - name: Record the pending candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-pending
+          path: pending.json
+          retention-days: 14
+
+      # A build started with GITHUB_TOKEN would not trigger the promotion.
+      - name: Start the build
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.XRX500_PUSH_TOKEN }}
+        run: gh workflow run xrx500.yml -R "$GITHUB_REPOSITORY" --ref "$CI_NEXT_BRANCH"
+
+      - name: Upload the push state
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-push-state
+          path: push-state
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    name: Report the failure
+    needs: [check, push]
+    if: ${{ failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+
+    steps:
+      - name: Check out the CI scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      - name: Download the state
+        uses: actions/download-artifact@v8
+        with:
+          pattern: xrx500-*state
+          path: in
+
+      - name: Write the failure bundle
+        run: '"$XRX500_CI/scripts/failure-bundle.sh" --collect in bundle'
+
+      - name: Upload the failure bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-failure
+          path: bundle
+          retention-days: 30
+
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$XRX500_CI/scripts/report-issue.sh" bundle'

@@ -1,0 +1,246 @@
+# Promotes a candidate of xrx500-update.yml once its build succeeded: the
+# candidate replaces the main line and the CI branch, and the release
+# xrx500-latest points to the build in latest.json.
+#
+# The logic lives in .github/xrx500/scripts on the CI branch, which this
+# workflow checks out at run time. .github/xrx500/README.md there describes
+# the checks and the publishing contract.
+
+name: xRX500 promote
+
+on:
+  workflow_run:
+    workflows: [xRX500 release build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The ID of the xRX500 release build run to promote
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: xrx500-promote
+  cancel-in-progress: false
+
+env:
+  RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+
+jobs:
+  check:
+    name: Check the build
+    # A build that a push started predates the automation.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      candidate: ${{ steps.run.outputs.candidate }}
+      prefix: ${{ steps.run.outputs.prefix }}
+      promote: ${{ steps.check.outputs.promote }}
+
+    steps:
+      # The branch decides which CI branch the scripts come from, so it is
+      # checked here first. Only the two candidate branches pass.
+      - name: Find the branch pair of the build
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_branch)
+          case $branch in
+          intel-mips-xrx500-ci-next) prefix= ;;
+          test/intel-mips-xrx500-ci-next) prefix=test/ ;;
+          *)
+            echo "Run $RUN_ID built $branch, which is not a candidate branch."
+            echo "candidate=no" >> "$GITHUB_OUTPUT"
+            exit 0
+            ;;
+          esac
+          echo "candidate=yes" >> "$GITHUB_OUTPUT"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the CI scripts
+        if: ${{ steps.run.outputs.candidate == 'yes' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.run.outputs.prefix }}intel-mips-xrx500-ci
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      - name: Check the build
+        id: check
+        if: ${{ steps.run.outputs.candidate == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          ci/.github/xrx500/scripts/promote-check.sh "$RUN_ID" out || status=$?
+          promote=$(sed -n 's/^PROMOTE=//p' out/promote.env 2>/dev/null | tail -n1)
+          echo "promote=${promote:-no}" >> "$GITHUB_OUTPUT"
+          [ ! -f out/regression/regression.txt ] || {
+            echo '### Package comparison'
+            echo '```'
+            cat out/regression/regression.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload the promotion
+        if: ${{ steps.check.outputs.promote == 'yes' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-promote
+          path: |
+            out/promote.env
+            out/latest.json
+            out/report/failed.txt
+            out/report/packages.tsv
+            out/report/weights.tsv
+            out/report/public-key.pem
+          retention-days: 14
+
+      # A failed push needs the state of this job for its failure bundle.
+      - name: Upload the state
+        if: ${{ !cancelled() && steps.run.outputs.candidate == 'yes' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-state
+          path: out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  push:
+    name: Promote the candidate
+    needs: check
+    if: ${{ needs.check.outputs.promote == 'yes' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: xrx500-push
+    permissions:
+      contents: read
+      actions: write
+    env:
+      XRX500_CI: ${{ github.workspace }}/ci/.github/xrx500
+      MAIN_BRANCH: ${{ needs.check.outputs.prefix }}intel-mips-xrx500
+      CI_BRANCH: ${{ needs.check.outputs.prefix }}intel-mips-xrx500-ci
+      RELEASE_TAG: ${{ needs.check.outputs.prefix }}xrx500-latest
+
+    steps:
+      - name: Create the push token
+        id: app
+        if: ${{ vars.XRX500_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.XRX500_APP_CLIENT_ID }}
+          private-key: ${{ secrets.XRX500_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Check out the CI scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CI_BRANCH }}
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      - name: Download the promotion
+        uses: actions/download-artifact@v8
+        with:
+          name: xrx500-promote
+          path: promote
+
+      # Both branches move together or not at all, and only if neither moved
+      # since the candidate was made.
+      - name: Move the main line and the CI branch
+        env:
+          XRX500_PUSH_TOKEN: ${{ steps.app.outputs.token || secrets.XRX500_PUSH_TOKEN }}
+        run: |
+          # shellcheck source=/dev/null
+          . promote/promote.env
+          mkdir -p push-state
+          "$XRX500_CI/scripts/push-refs.sh" "$RUNNER_TEMP/push" push-state/failure.env \
+            "$NEXT:$MAIN_BRANCH:$MAIN_EXPECTED" \
+            "$CI_NEXT:$CI_BRANCH:$CI_EXPECTED"
+
+      - name: Publish latest.json and the baseline
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.XRX500_PUSH_TOKEN }}
+        run: |
+          # shellcheck source=/dev/null
+          . promote/promote.env
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target "$CI_NEXT" \
+              --title "xRX500 latest promoted build" --latest=false \
+              --notes "latest.json names the promoted run of the xRX500 release build. The other files are the baseline for the next promotion. .github/xrx500/README.md on $CI_BRANCH describes them."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            promote/latest.json promote/report/failed.txt promote/report/packages.tsv \
+            promote/report/weights.tsv promote/report/public-key.pem
+
+      # GitHub disables a scheduled workflow after 60 days without activity in
+      # a public repository.
+      - name: Keep the weekly update enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/xrx500-update.yml/enable"
+
+      - name: Upload the push state
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-push-state
+          path: push-state
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    name: Report the failure
+    needs: [check, push]
+    if: ${{ failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      XRX500_CI: ${{ github.workspace }}/ci/.github/xrx500
+      XRX500_PREFIX: ${{ needs.check.outputs.prefix }}
+      XRX500_BUILD_RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+
+    steps:
+      - name: Check out the CI scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.prefix }}intel-mips-xrx500-ci
+          path: ci
+          sparse-checkout: .github/xrx500
+          persist-credentials: false
+
+      - name: Download the state
+        uses: actions/download-artifact@v8
+        with:
+          pattern: xrx500-*state
+          path: in
+
+      - name: Write the failure bundle
+        run: '"$XRX500_CI/scripts/failure-bundle.sh" --collect in bundle'
+
+      - name: Upload the failure bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: xrx500-failure
+          path: bundle
+          retention-days: 30
+
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$XRX500_CI/scripts/report-issue.sh" bundle'
