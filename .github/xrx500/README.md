@@ -117,47 +117,265 @@ Artifacts expire after the repository's retention period, 90 days by default.
 
 Without measurements the planner estimates build times from a short list of
 known heavy sources. Every run measures the real CPU time of each build step
-and the report artifact carries the result as `weights.tsv`. Copy it to
-`.github/xrx500/weights.tsv` and commit it, and the next plan balances the
-shards on measured times. Sources a run did not reach keep their estimate, so
-refreshing the file after a run with timed-out shards still improves the plan.
+and the report artifact carries the result as `weights.tsv`. A promotion
+uploads it to the release `xrx500-latest`, and the next update puts it into its
+pin commit as `.github/xrx500/weights.tsv`. The next plan then balances the
+shards on measured times. Sources a run did not reach keep their estimate. A
+promotion never takes a run with timed-out shards, so a hand-copied file from
+such a run is the only way to get its partial measurements into the plan.
 The planner divides CPU time by 3.3, the number of CPUs a 4-core runner kept
 busy on average in the first measured run.
 
 ## Keeping the branch current
 
-The workflow only runs on a push, and that is deliberate.
+The branches are updated once a week without help. AI only comes in when a
+deterministic step fails, and its fixes never reach the branches without a
+review.
 
-- The feeds are pinned to the date of the upstream commit the core is based
-  on, so a rebuild of an unchanged branch produces the same content.
-- Moving the feeds ahead of the core risks packages that no longer fit it.
-- A scheduled workflow only runs on the default branch of the fork, which is
-  not this one.
+| Branch                       | Role                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `intel-mips-xrx500`          | The main line: the target and its fixes on an upstream commit           |
+| `intel-mips-xrx500-ci`       | The main line, the CI commits and the pin commit of the last promoted build |
+| `intel-mips-xrx500-next`     | The main line of the current candidate                                  |
+| `intel-mips-xrx500-ci-next`  | The CI branch of the current candidate, which `xrx500.yml` builds       |
+| `xrx500-ai/<run-id>`         | A proposed fix for the failure of run `<run-id>`, never promoted        |
 
-`intel-mips-xrx500-ci` is the main line `intel-mips-xrx500` plus the CI
-commits. A maintenance cycle starts when the main line moves.
+Every name can take the prefix `test/`. The test pair then runs the whole cycle
+without touching the real branches.
 
-1. Rebase the CI commits onto the new main line.
-2. Re-pin the feeds to the upstream commit the main line is based on.
-3. Optionally copy `weights.tsv` from the report artifact of the last run to
-   `.github/xrx500/weights.tsv` and commit it, so the plan uses fresh build
-   times.
-4. Push, which starts the run.
-5. Verify the run. Its summary lists failed packages and shards that ran out
-   of time.
-6. Publish the run with freifunkMUC's `xrx500-downloader <run-id>`, or as
-   described under Output.
+### The cycle
+
+1. `xrx500-update.yml` on the default branch runs on Mondays at 03:37 UTC, or
+   by dispatch. Its `check` job checks out the scripts of this branch and
+   does the following.
+   - It stops if a build of `intel-mips-xrx500-ci-next` or a promotion is
+     still running.
+   - `rebase-lines.sh main` checks the pin commit, chooses the base and
+     rebases the main line onto it.
+   - It stops if the last promotion already built this main line and CI
+     branch on the same base. It also stops if an AI candidate is open for the
+     same base and main line.
+   - `check-kernel-patches.sh` applies the kernel patches in OpenWrt's tools
+     container.
+   - `rebase-lines.sh ci` rebases the CI commits, pins the feeds and writes
+     the new pin commit.
+   - `configure-target.sh` checks `config.seed` with the candidate's feeds.
+   - The candidate leaves the job as a git bundle.
+2. Its `push` job pushes the candidate to `intel-mips-xrx500-next` and
+   `intel-mips-xrx500-ci-next`. It records the candidate in the artifact
+   `xrx500-pending` and starts `xrx500.yml` on `intel-mips-xrx500-ci-next`.
+3. When that build completes, `xrx500-promote.yml` checks it with
+   `promote-check.sh`. If all checks pass, it pushes the candidate to
+   `intel-mips-xrx500` and `intel-mips-xrx500-ci` in one atomic push. It then
+   updates the release `xrx500-latest`.
+
+A run without changes builds nothing.
+
+### Choosing the base
+
+The old base is the merge base of `intel-mips-xrx500` and upstream `main`. The
+latest snapshot is the one of `lantiq/xrx200` on downloads.openwrt.org. Its
+`version.buildinfo` names the upstream commit it was built from.
+
+- If the old base is an ancestor of the snapshot's commit, the main line moves
+  onto the snapshot's commit. The feeds are pinned to the ones in the
+  snapshot's `feeds.buildinfo`.
+- If the old base is the snapshot's commit, the main line stays and the feeds
+  are the snapshot's.
+- Otherwise the main line stays on its base, for example after it was rebased
+  onto a newer upstream commit by hand. The feeds are pinned to their last
+  commits before the date of that base.
+
+The run summary lists the main-line commits that the rebase dropped because
+upstream already has them. The rebase uses no rerere cache and never squashes
+`fixup!` commits.
+
+### The pin commit
+
+The top commit of `intel-mips-xrx500-ci` is the pin commit. Every update
+writes a new one and drops the old one. It changes only `feeds.conf` and
+`weights.tsv`, and it ends in these trailers.
+
+```
+Snapshot: r38534-ce245c8739
+Main-line: <the main-line commit the CI commits sit on>
+Prev-ci: <the CI branch this one replaced>
+Candidate: update
+```
+
+The CI commits are therefore `Main-line..pin^`. A tip without these trailers,
+with a `Main-line` that is not its ancestor or with other changes fails the
+update with the class `no-pin`. That happens after the CI branch was rewritten
+by hand. Write a new pin commit on top of the rewritten branch in a clean
+checkout, then push it.
 
 ```sh
-git rebase --onto intel-mips-xrx500 <old-main-line-tip> intel-mips-xrx500-ci
-.github/xrx500/scripts/update-feeds.sh <upstream-base-commit>
+export XRX500_MAIN=origin/intel-mips-xrx500 XRX500_CI=origin/intel-mips-xrx500-ci
+export XRX500_CI_COMMITS=origin/intel-mips-xrx500..<tip-of-the-ci-commits>
+.github/xrx500/scripts/rebase-lines.sh main /tmp/pin
+.github/xrx500/scripts/rebase-lines.sh ci /tmp/pin
+```
+
+### The kernel patch check
+
+`check-kernel-patches.sh` runs `make target/linux/prepare V=s` for this target
+in `ghcr.io/openwrt/tools`, as upstream's kernel patch check does. The make
+target applies the patches with `patch -f -p1`, so offsets and fuzz pass
+exactly as in the build. If a patch fails, a second run stops in front of it
+and applies it in reverse without fuzz. If that works and the main line added
+or changed the patch, the kernel already contains it. The check then deletes
+the patch and runs again. The update commits each deletion on the main line
+with the kernel version in its message. Every other failure fails the update.
+
+### Failures
+
+A failed update or promotion uploads a failure bundle, the artifact
+`xrx500-failure` of its run. It also opens or updates one issue with the label
+`xrx500-update`. The issue only reports. Nothing reads it back, and it is
+locked to collaborators.
+
+| Class                | Cause                                                       | Handling |
+| -------------------- | ----------------------------------------------------------- | -------- |
+| `rebase-conflict`    | A main-line or CI commit does not apply on the new base     | AI fix   |
+| `kernel-patch`       | A kernel patch fails and the kernel does not contain it     | AI fix   |
+| `config-seed`        | A line of `config.seed` does not survive `make defconfig`   | AI fix   |
+| `build`              | A job of the build failed, or the build used another key    | AI fix   |
+| `package-regression` | A package failed or went missing compared to the last promoted build | Compare with upstream's snapshot faillogs. Wait if upstream fails too. |
+| `lease`              | A branch moved between the candidate and the push           | Run again |
+| `no-pin`             | The tip of the CI branch is not a valid pin commit          | Human    |
+| `transient`          | A download, a full disk, a time limit or a lost runner      | Run again once |
+
+The bundle holds these files.
+
+| File               | Contents |
+| ------------------ | -------- |
+| `meta.json`        | What failed and on which state, described below |
+| `summary.md`       | The same for people, also the issue text |
+| `logs/`            | The state directories of the jobs: `state/` of `rebase-lines.sh` with the conflict diff, `gate/` of the kernel patch check with the failing patch and its rejects, `config/`, or the build's report and failed job logs |
+| `candidate.bundle` | The candidate branches as far as the run built them, if any: `refs/xrx500/next` and `refs/xrx500/ci-next`. Its prerequisites are the old main line and CI branch. |
+
+`meta.json` has the format 1 and these keys. A value the run did not reach is
+`null`.
+
+| Key | Meaning |
+| --- | ------- |
+| `class`, `stage`, `message` | The class above, the step that failed and one sentence |
+| `repository`, `workflow`, `run_id`, `run_attempt` | The failed run |
+| `build_run_id` | For a failed promotion, the build it checked |
+| `prefix` | `""` or `"test/"` |
+| `snapshot.revision`, `snapshot.commit`, `snapshot.target` | The snapshot |
+| `base.old`, `base.new`, `base.mode`, `base.feeds` | The bases, `rebase` or `keep`, and `snapshot` or `date` |
+| `main_line.old`, `main_line.new` | The main line before and after the rebase |
+| `ci.old`, `ci.new`, `ci.commits_from`, `ci.commits_to` | The CI branch before and after, and the range of the CI commits |
+| `failing.commit`, `failing.files` | The commit that did not apply and its conflicting files |
+| `failing.patch`, `failing.reverses` | The kernel patch that failed, and `yes` or `no` for its reverse |
+| `failing.log`, `failing.jobs` | The log, relative to `logs/`, and the failed jobs of a build |
+| `candidate.bundle`, `candidate.next`, `candidate.ci_next` | The bundle file and the candidate's commits |
+
+An AI fix goes to a branch `xrx500-ai/<run-id>`, where `<run-id>` is the run
+of the failure bundle. While such a branch exists for the same base and main
+line, the weekly update skips. A build of that branch uses a throwaway key and
+is never promoted.
+
+### Promotion
+
+`promote-check.sh` only promotes a build that passes all of these checks.
+
+- It is a dispatched run of `xrx500.yml` on `intel-mips-xrx500-ci-next`, and
+  its head commit is the one a successful update recorded in
+  `xrx500-pending`.
+- The branch still points to that commit.
+- Every job succeeded, the package shards included, and no shard ran out of
+  time.
+- Its public key equals the one of the last promoted build.
+- `compare-packages.py` finds no regression against the `failed.txt` and
+  `packages.tsv` of the last promoted build. A source that failed to download
+  does not count, and the next update tries it again. A package that
+  upstream's feeds no longer have does not count either.
+
+The push then moves both branches with `--atomic` and a lease on each. The
+lease names the commit the update saw, so a branch that moved since then
+stops the push with the class `lease`.
+
+A build can also be promoted by hand, for example after a rerun of a failed
+job. The same checks apply.
+
+```sh
+gh workflow run xrx500-promote.yml -R grische/openwrt -f run_id=<run-id>
+```
+
+### Publishing
+
+The release `xrx500-latest` holds the state of the last promotion.
+
+| Asset            | Contents |
+| ---------------- | -------- |
+| `latest.json`    | The promoted build |
+| `failed.txt`, `packages.tsv`, `public-key.pem` | The baseline for the next promotion |
+| `weights.tsv`    | The build times for the next pin commit |
+
+```json
+{
+  "run_id": 1234567890,
+  "revision": "r38534+22-8be31bcd7a",
+  "snapshot": "r38534-ce245c8739",
+  "main_line": "<sha>",
+  "ci_sha": "<sha>",
+  "promoted_at": "2026-11-30T09:12:00Z",
+  "base": "<sha>",
+  "update_run_id": 1234567800
+}
+```
+
+freifunkMUC's daily job reads `latest.json`. When `run_id` changed, it runs
+`xrx500-downloader <run_id>`. The baseline lives in the release, so it does
+not expire with the artifacts.
+
+### Settings for the automation
+
+| Kind                       | Name                     | Value |
+| -------------------------- | ------------------------ | ----- |
+| Environment                | `xrx500-push`            | Deployment branch: the default branch only |
+| Variable                   | `XRX500_APP_CLIENT_ID`   | The client ID of a GitHub App with read and write access to contents, workflows and actions, installed on this repository |
+| Secret of `xrx500-push`    | `XRX500_APP_PRIVATE_KEY` | The private key of that App |
+| Secret of `xrx500-push`    | `XRX500_PUSH_TOKEN`      | Instead of the App: a fine-grained personal access token with the same access |
+
+The push needs this token, because the `GITHUB_TOKEN` cannot push commits that
+change `.github/workflows/`. A build that the `GITHUB_TOKEN` starts would not
+start the promotion either.
+
+- Rulesets limit updates of `intel-mips-xrx500`, `intel-mips-xrx500-ci`,
+  `intel-mips-xrx500-next`, `intel-mips-xrx500-ci-next` and the tag
+  `xrx500-latest` to the App, with the user as bypass.
+- Upstream's `kernel.yml`, `packages.yml`, `tools.yml`, `toolchain.yml` and
+  `push-containers.yml` are disabled in this fork with `gh workflow disable`.
+- Scheduled workflows are enabled in this fork. Each promotion enables
+  `xrx500-update.yml` again, because GitHub disables a scheduled workflow
+  after 60 days without activity.
+
+For the test pair, create `test/intel-mips-xrx500` and
+`test/intel-mips-xrx500-ci` from the real branches. Allow
+`test/intel-mips-xrx500-ci-next` in the deployment branches of `xrx500-sign`
+for the duration of the test. Then start the update with the pair `test`.
+
+```sh
+gh workflow run xrx500-update.yml -R grische/openwrt -f pair=test
+```
+
+### By hand
+
+The scripts also run in a local clone. `rebase-lines.sh` and
+`check-kernel-patches.sh` describe their environment variables. A cycle
+without the GitHub API, in a clone with `origin` and full history:
+
+```sh
+XRX500_GATE_IMAGE=ghcr.io/openwrt/tools:latest \
+	.github/xrx500/scripts/update-check.sh . /tmp/update
 ```
 
 One of the commits changes something outside `.github/xrx500/`. It drops
 `DEFAULT := n` from the boards in `target/linux/intel-mips/image/seale.mk`,
 because the ImageBuilder refuses to build a board that is off by default.
-Upstream's generic push workflows are disabled in this fork, so a push here
-does not start their builds as well.
 
 ## Files
 
@@ -179,3 +397,11 @@ does not start their builds as well.
 | `scripts/ib-smoke.sh`         | Builds every board in the ImageBuilder against the assembled tree  |
 | `scripts/report-errors.sh`    | Prints the logs of failed packages                                 |
 | `scripts/update-feeds.sh`     | Re-pins `feeds.conf`                                               |
+| `scripts/rebase-lines.sh`     | Chooses the base, rebases both lines and writes the pin commit     |
+| `scripts/check-kernel-patches.sh` | Applies the kernel patches and drops those the kernel contains |
+| `scripts/update-check.sh`     | Runs the check job of the weekly update                            |
+| `scripts/push-refs.sh`        | Pushes several branches atomically, each with a lease              |
+| `scripts/promote-check.sh`    | Decides whether a build is promoted                                |
+| `scripts/compare-packages.py` | Compares a build's packages with the last promoted build's         |
+| `scripts/failure-bundle.sh`   | Writes the failure bundle                                          |
+| `scripts/report-issue.sh`     | Opens or updates the failure issue                                 |
