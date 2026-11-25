@@ -1,0 +1,22 @@
+# Handles the failed runs of the weekly xRX500 update. Install it as a user
+# unit, as .github/xrx500/README.md describes, and replace @CHECKOUT@ with
+# the checkout of the CI branch that holds this file.
+[Unit]
+Description=Handle failed xRX500 updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=@CHECKOUT@/.github/xrx500/agent/xrx500-ai.sh poll
+# 75 means that the lock is held or the usage limit is reached. The next
+# start of the timer tries again.
+SuccessExitStatus=75
+Environment=XRX500_AI_CONFIG=%h/.config/xrx500-ai/config
+Environment=DOCKER_HOST=unix://%t/docker.sock
+# NixOS keeps the tools of the user's system here.
+Environment=PATH=/run/current-system/sw/bin:%h/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+# The agent itself stops after XRX500_AI_TIMEOUT, 4 hours by default. This
+# also covers the preparation and the publishing.
+RuntimeMaxSec=5h
+Nice=10
