@@ -34,7 +34,11 @@ preinit_set_mac_address() {
 		addr=$(mtd_get_mac_amit_psection Odm 2>/dev/kmsg)
 		[ -n "$addr" ] || return
 		lan_mac=$(macaddr_add "$addr" 1)
+		# 05_set_preinit_iface has already brought eth0 up. mtk_eth_soc
+		# refuses an address change while the interface is running.
+		ip link set dev eth0 down
 		ip link set dev eth0 address "$lan_mac"
+		ip link set dev eth0 up
 		ip link set dev lan1 address "$lan_mac"
 		ip link set dev lan2 address "$lan_mac"
 		ip link set dev lan3 address "$lan_mac"
