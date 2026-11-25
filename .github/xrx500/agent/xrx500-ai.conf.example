@@ -1,0 +1,48 @@
+# Settings of xrx500-ai.sh, read as a shell file. Copy it to
+# ~/.config/xrx500-ai/config and adjust it. The values shown are the
+# defaults, except where a line says otherwise.
+
+# The repository whose failed updates the wrapper handles. Required for poll.
+XRX500_AI_REPOSITORY=grische/openwrt
+
+# Where the wrapper pushes the branch of a fix. The push uses this user's
+# credentials, which the agent never sees.
+#XRX500_AI_PUSH_URL=git@github.com:$XRX500_AI_REPOSITORY.git
+
+# A local OpenWrt clone whose objects the wrapper's own repository borrows,
+# so that it fetches less from GitHub. The agent can read these objects.
+# No default.
+#XRX500_AI_REFERENCE=$HOME/workspace/ff/openwrt
+
+# OpenWrt's download folder. The agent's container mounts it read-only.
+# No default.
+#XRX500_AI_DL=$HOME/workspace/ff/openwrt/dl
+
+# The OAuth token of the Claude subscription, made with `claude setup-token`.
+#XRX500_AI_TOKEN_FILE=$HOME/.config/xrx500-ai/oauth-token
+
+# The lock that every unattended agent of this user takes, the sashiko
+# reviews included.
+#XRX500_AI_LOCK=$XDG_RUNTIME_DIR/claude-agent.lock
+
+# Where the wrapper keeps its repository, the runs and the downloads, and
+# where it counts attempts.
+#XRX500_AI_SCRATCH=$HOME/.cache/xrx500-ai
+#XRX500_AI_STATE=$HOME/.local/state/xrx500-ai
+
+# The agent.
+#XRX500_AI_IMAGE=xrx500-ai:latest
+#XRX500_AI_CLAUDE=$(command -v claude)
+#XRX500_AI_MODEL=opus
+#XRX500_AI_EFFORT=high
+#XRX500_AI_MAX_TURNS=300
+# Seconds until the wrapper stops the agent.
+#XRX500_AI_TIMEOUT=14400
+# Attempts per base, main line and class.
+#XRX500_AI_MAX_ATTEMPTS=2
+# The author and committer of the agent's commits.
+#XRX500_AI_GIT_NAME="xRX500 AI fix"
+#XRX500_AI_GIT_EMAIL=xrx500-ai@users.noreply.github.com
+
+# Failed runs older than this are ignored.
+#XRX500_AI_MAX_AGE_DAYS=14
