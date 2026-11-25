@@ -277,6 +277,182 @@ of the failure bundle. While such a branch exists for the same base and main
 line, the weekly update skips. A build of that branch uses a throwaway key and
 is never promoted.
 
+### The AI fix
+
+`agent/xrx500-ai.sh` handles the failures on a local machine, not on GitHub.
+A fix of a kernel patch or a build needs a tree with its tools built, the
+shared download folder and enough time to check the result. A GitHub runner
+starts from nothing and stops after six hours. A systemd user timer starts
+the wrapper every hour. The wrapper is deterministic. Only the step in the
+middle is an AI agent, and its result counts only after the wrapper has
+checked it.
+
+1. **Find the failures.** The wrapper lists the failed runs of
+   `xrx500-update.yml` and `xrx500-promote.yml` of the last 14 days through
+   `gh api`. It takes a run only if its workflow file is the expected one,
+   its event is the cron, a dispatch or the build's completion, it ran in
+   this repository on the default branch, and its head commit is on the
+   default branch. It downloads only the artifact `xrx500-failure`. It never
+   reads the text of the issue. Each run is handled once. The directory
+   `~/.local/state/xrx500-ai/runs/` records which.
+2. **Choose by class.**
+
+   | Class | Handling |
+   | ----- | -------- |
+   | `rebase-conflict`, `kernel-patch`, `config-seed`, `build` | The agent |
+   | `transient` | One rerun: the update is dispatched again, or the failed jobs of the build run again |
+   | `lease` | Nothing. The next update starts again. |
+   | `no-pin` | Nothing. A human writes a pin commit. |
+   | `package-regression` | `diagnosis.json` in the run directory, without the agent |
+
+3. **Count the attempts.** The agent runs at most twice for the same base,
+   main line and class. A third failure is left to a human. A run that hits
+   the subscription's usage limit does not count. The wrapper then waits
+   until the limit resets and exits with 75, and the next start of the timer
+   tries again.
+4. **Take the lock.** Every unattended agent of this user takes the lock
+   `$XDG_RUNTIME_DIR/claude-agent.lock` with `flock`, the sashiko reviews
+   included. So only one of them uses the subscription at a time. The timer
+   gives up while another agent holds the lock and tries again an hour
+   later. `--wait` waits instead.
+5. **Prepare the tree.** The wrapper keeps a bare repository of its own,
+   `~/.cache/xrx500-ai/repo.git`, which only it writes to. Each run gets a
+   new clone that borrows its objects. The agent starts from a commit that
+   depends on the class.
+
+   | Class | Starting commit | A fix may target |
+   | ----- | --------------- | ---------------- |
+   | `kernel-patch` | The rebased main line from the bundle, plus the patches the check already dropped | The main line |
+   | `rebase-conflict` | The line rebased onto the new base by the wrapper. Where a commit conflicts, the new base's side of each conflicting hunk wins, so that commit loses part of its change. | The rebased line |
+   | `config-seed` | The candidate CI branch from the bundle | The CI commits |
+   | `build` | The CI branch that the build built | The main line and the CI commits |
+
+6. **Run the agent.** The agent follows `AGENT.md`, which the wrapper
+   appends to its system prompt. It adds `fixup!` or `amend!` commits and
+   writes notes. It runs in the container described below, for at most four
+   hours and 300 turns.
+7. **Check the result.** git in a container without network writes the new
+   commits into a bundle, which the wrapper fetches into its repository.
+   `agent/validate-fix.py` then checks them there.
+   - The result descends from the starting commit, without merges.
+   - Every commit is a `fixup!` or `amend!` of exactly one commit that the
+     table above allows.
+   - Every commit has one `Assisted-by: Claude:<model-id>` trailer with the
+     model that ran, and one `Fix-class:` trailer with the class. It has no
+     `Signed-off-by`.
+   - Every changed file is a regular file that its target commit already
+     changes. The class limits the files further: `kernel-patch` only
+     allows the patches of `patches-6.18` and the failing patch,
+     `config-seed` only `config.seed`, and `build` only
+     `target/linux/intel-mips/`, `package/`, `config.seed` and
+     `shard.config`. No other file under `.github/` may change.
+
+   A rejected fix stays in the run directory and is not pushed.
+8. **Publish it.** The wrapper puts the CI commits and a new pin commit on
+   top of a fixed main line. The pin commit ends in `Candidate: ai`, so the
+   update would never take that branch as its CI branch. The wrapper pushes
+   the result to `xrx500-ai/<run-id>` with its own credentials, starts
+   `xrx500.yml` there with `throwaway_key`, and comments on the failure
+   issue with the branch, the commits and the agent's notes.
+
+The maintainer reviews the commits on `xrx500-ai/<run-id>`. A changed kernel
+patch also needs a RAM boot of a FRITZ!Box 7560 or 7590 over serial. The
+maintainer then moves the commits onto the main line, adds a sign-off and
+squashes them there by hand. Then the AI branch is deleted. The next update
+builds the result with the real key and promotes it as usual.
+
+#### Isolation
+
+The agent and every command it runs live in a container of the image that
+`agent/Dockerfile` builds. That is `ghcr.io/openwrt/tools` with clang and
+LLVM added. The container sees only these paths.
+
+| Path | Access |
+| ---- | ------ |
+| `/work`, the run's clone | read and write |
+| `/bundle`, the failure bundle | read-only |
+| `/agent/scripts`, the scripts of this checkout | read-only |
+| `/dl`, the download folder | read-only |
+| `/out` for the notes, and an empty `HOME` and Claude configuration | read and write |
+| The object directories that the clone borrows | read-only |
+| The Nix store paths of the `claude` binary | read-only |
+
+The agent runs `claude -p` with a dedicated configuration directory that
+starts empty. It has no MCP servers (`--strict-mcp-config` with an empty
+list, and the claude.ai connectors turned off), no `CLAUDE.md`, no memory,
+no hooks and no settings from the tree. Only the tools Bash, Read, Edit,
+Write, Glob and Grep exist, and `--permission-mode dontAsk` refuses anything
+else. If the session reports an MCP server or tool after all, the wrapper
+stops it and discards the run. The push, the build and the comment happen
+outside the container with this user's credentials. The agent's commits are
+read only through a bundle, because git would run commands from the clone's
+configuration, which the agent controls.
+
+This protects the lab's power switches and serial consoles, the GitHub
+token, the SSH keys, the user's Claude configuration and the rest of the
+home directory. The agent cannot push or reach the issue.
+
+It does not protect these.
+
+- The subscription's OAuth token is visible to the agent. It is in the
+  container's environment, because Claude Code needs it there. Use a token
+  made with `claude setup-token` for this purpose only, so that it can be
+  revoked on its own. Do not copy `.credentials.json`, which also holds the
+  refresh token and the tokens of MCP servers.
+- The container has full network access, because the API, the feeds and
+  kernel.org need it. The agent could send the token or what it reads to
+  any host. It reads only public sources and the objects of the reference
+  clone, if one is set.
+- The agent runs as root inside the container. With rootless Docker that is
+  this user's UID outside, limited to the mounted paths.
+- The check covers the shape of the commits, not their content. A commit
+  that passes may still be wrong or malicious within the allowed files. The
+  throwaway key and the review protect the releases, not the check.
+
+Claude Code's own sandbox was not chosen. It confines only the commands of
+the Bash tool, while Read and Edit would still see the whole home directory.
+Running `claude` on the host with an empty configuration directory has the
+same gap.
+
+#### Installing
+
+The steps run once on the machine of the AI fix. Nothing in them changes
+GitHub.
+
+1. Check out the CI branch where it stays, for example with
+   `git worktree add --detach ~/xrx500-ai/ci origin/intel-mips-xrx500-ci`.
+   The timer runs the wrapper from there. Update the checkout by hand after
+   a review, never automatically.
+2. Create a token with `claude setup-token` and store it in
+   `~/.config/xrx500-ai/oauth-token` with mode 600.
+3. Copy `agent/xrx500-ai.conf.example` to `~/.config/xrx500-ai/config` and
+   set at least `XRX500_AI_REPOSITORY`. `XRX500_AI_DL` and
+   `XRX500_AI_REFERENCE` save downloads.
+4. Make sure `gh` is logged in and that `git push` to `XRX500_AI_PUSH_URL`
+   works without a prompt from a systemd unit.
+5. Build the image with `docker build -t xrx500-ai:latest
+   ~/xrx500-ai/ci/.github/xrx500/agent`. The wrapper also builds it when it
+   is missing.
+6. Copy `agent/systemd/xrx500-ai.service` and `xrx500-ai.timer` to
+   `~/.config/systemd/user/`, replace `@CHECKOUT@` with the checkout, and
+   check `PATH` and `DOCKER_HOST` in the service.
+7. Run `systemctl --user daemon-reload` and `systemctl --user enable --now
+   xrx500-ai.timer`. `loginctl enable-linger` keeps the timer running
+   without a login session.
+
+A run's files are in `~/.cache/xrx500-ai/runs/<run-id>/`. `decision.json`
+says what happened. `attempt-<n>/log/` holds the agent's session as
+`agent.jsonl`, the validation and the assembly, and `attempt-<n>/out/notes.md`
+holds its notes. To handle a run again, delete its file in
+`~/.local/state/xrx500-ai/runs/`.
+
+`--local` handles a bundle on disk without GitHub. It skips the push, the
+build and the comment, and writes what it would do into the run directory.
+
+```sh
+.github/xrx500/agent/xrx500-ai.sh --local handle <bundle-dir> <run-id>
+```
+
 ### Promotion
 
 `promote-check.sh` only promotes a build that passes all of these checks.
@@ -405,3 +581,10 @@ because the ImageBuilder refuses to build a board that is off by default.
 | `scripts/compare-packages.py` | Compares a build's packages with the last promoted build's         |
 | `scripts/failure-bundle.sh`   | Writes the failure bundle                                          |
 | `scripts/report-issue.sh`     | Opens or updates the failure issue                                 |
+| `AGENT.md`                    | The runbook of the AI agent                                        |
+| `agent/xrx500-ai.sh`          | Handles failed updates on the local machine, with the agent where needed |
+| `agent/validate-fix.py`       | Checks the agent's commits before anything is pushed               |
+| `agent/helper.py`             | Parses meta.json, the runs listing, the artifact and the agent's output |
+| `agent/Dockerfile`            | The agent's container                                              |
+| `agent/xrx500-ai.conf.example` | The settings of the wrapper                                       |
+| `agent/systemd/`              | The user unit and the hourly timer of the wrapper                  |

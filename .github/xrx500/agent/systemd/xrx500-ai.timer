@@ -1,0 +1,12 @@
+# Starts xrx500-ai.service every hour. A run without failed updates only
+# makes a few requests to the GitHub API.
+[Unit]
+Description=Look for failed xRX500 updates every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
