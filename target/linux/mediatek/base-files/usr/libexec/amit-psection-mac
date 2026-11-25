@@ -61,8 +61,10 @@ if (ord(data, 0x18) != ENCODING_PLAIN)
 	fail(`body encoding ${ord(data, 0x18)} not supported`);
 
 const body_end = HEADER_SIZE + u32(0x14);
-if (body_end > length(data))
+if (body_end > MAX_SIZE)
 	fail(sprintf('body length 0x%x too large', u32(0x14)));
+if (body_end > length(data))
+	fail(sprintf('read 0x%x bytes, but the body ends at 0x%x', length(data), body_end));
 
 for (let pos = HEADER_SIZE; body_end - pos >= RECORD_SIZE;) {
 	const csid = u32(pos);
