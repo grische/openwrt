@@ -31,6 +31,7 @@ concurrency:
 
 env:
   XRX500_PREFIX: ${{ inputs.pair == 'test' && 'test/' || '' }}
+  CI_SCRIPTS_BRANCH: intel-mips-xrx500-ci-auto
   CI_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-ci
   NEXT_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-next
   CI_NEXT_BRANCH: ${{ inputs.pair == 'test' && 'test/' || '' }}intel-mips-xrx500-ci-next
@@ -52,7 +53,7 @@ jobs:
       - name: Check out the CI scripts
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.CI_BRANCH }}
+          ref: ${{ env.CI_SCRIPTS_BRANCH }}
           path: ci
           sparse-checkout: .github/xrx500
           persist-credentials: false
@@ -143,7 +144,7 @@ jobs:
       - name: Check out the CI scripts
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.CI_BRANCH }}
+          ref: ${{ env.CI_SCRIPTS_BRANCH }}
           path: ci
           sparse-checkout: .github/xrx500
           persist-credentials: false
@@ -217,7 +218,7 @@ jobs:
       - name: Check out the CI scripts
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.CI_BRANCH }}
+          ref: ${{ env.CI_SCRIPTS_BRANCH }}
           path: ci
           sparse-checkout: .github/xrx500
           persist-credentials: false
