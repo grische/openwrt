@@ -49,6 +49,8 @@ cd "$sdk"
 ./scripts/feeds update -a
 ./scripts/feeds install -a >/dev/null
 
+bash "$ci/scripts/apply-feed-patches.sh" "$sdk"
+
 # Config-build.in turns the target build's package selection into defaults
 # without a prompt. "is not set" cannot override a symbol without a prompt,
 # so hidden packages would stay selected, and so would kernel modules whose

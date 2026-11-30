@@ -96,6 +96,7 @@ jobs:
           cp "$XRX500_CI/feeds.conf" feeds.conf
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          bash "$XRX500_CI/scripts/apply-feed-patches.sh" .
 
       - name: Configure
         run: '"$XRX500_CI/scripts/configure-target.sh" openwrt "$XRX500_REPO_URL"'

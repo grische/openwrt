@@ -1,0 +1,15 @@
+Subject: [PATCH] qt5script: use the kernel MIPS definitions header
+
+musl does not provide <sgidefs.h>; the kernel headers provide the same
+definitions through <asm/sgidefs.h>.
+
+--- a/src/3rdparty/javascriptcore/JavaScriptCore/wtf/Platform.h
++++ b/src/3rdparty/javascriptcore/JavaScriptCore/wtf/Platform.h
+@@ -378,6 +378,6 @@
+ #if (defined(mips) || defined(__mips__) || defined(MIPS) || defined(_MIPS_))
+ #define WTF_CPU_MIPS 1
+-#include <sgidefs.h>
++#include <asm/sgidefs.h>
+ #if defined(__MIPSEB__)
+ #define WTF_CPU_BIG_ENDIAN 1
+ #endif
