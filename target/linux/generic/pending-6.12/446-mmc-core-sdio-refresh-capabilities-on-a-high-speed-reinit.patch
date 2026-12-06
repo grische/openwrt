@@ -1,0 +1,41 @@
+From 2eb8ad75dd63f1f0abfcfd8e8faca363e80a15c1 Mon Sep 17 00:00:00 2001
+From: Christian Schmidbauer <opensource@grische.xyz>
+Date: Sun, 6 Dec 2026 11:35:24 +0100
+Subject: [PATCH] mmc: core: sdio: refresh capabilities on a high-speed reinit
+
+The UHS initialization fallback retries card initialization without
+R4_18V_PRESENT. During a reinit, the freshly read card structure is
+discarded after its identity has been checked, and initialization
+continues with the structure retained from the first initialization.
+
+If that first initialization selected UHS-I, its CCCR has no high-speed
+flag. A subsequent fallback therefore leaves the card in default-speed
+mode instead of selecting high-speed mode. The retained UHS bus modes
+also no longer describe the capabilities read during the retry.
+
+Copy the freshly read CCCR, switch capabilities and SD specification
+flag before discarding the temporary card on a non-UHS reinit. Keep
+the existing capability handling for UHS reinitialization unchanged.
+---
+ drivers/mmc/core/sdio.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/mmc/core/sdio.c b/drivers/mmc/core/sdio.c
+index 83c785ae677a6..6c0aeae80dc47 100644
+--- a/drivers/mmc/core/sdio.c
++++ b/drivers/mmc/core/sdio.c
+@@ -835,6 +835,11 @@ static int mmc_sdio_init_card(struct mmc_host *host, u32 ocr,
+ 	if (oldcard) {
+ 		if (card->cis.vendor == oldcard->cis.vendor &&
+ 		    card->cis.device == oldcard->cis.device) {
++			if (!(ocr & R4_18V_PRESENT)) {
++				oldcard->cccr = card->cccr;
++				oldcard->sw_caps = card->sw_caps;
++				oldcard->scr.sda_spec3 = card->scr.sda_spec3;
++			}
+ 			mmc_remove_card(card);
+ 			card = oldcard;
+ 		} else {
+-- 
+2.54.0
+
