@@ -1,0 +1,36 @@
+From ff4d3699bf386b35b3d713a59d705f0cd5a49107 Mon Sep 17 00:00:00 2001
+From: Luka Gejak <luka.gejak@linux.dev>
+Date: Wed, 21 Oct 2026 12:43:18 +0000
+Subject: [PATCH] wifi: rtw88: sdio: limit the high queue to DTIM delivery
+
+In AP mode every broadcast and multicast (bmc) frame is sent through the
+high queue, which the hardware only drains after a DTIM beacon. Only a
+few frames leave per DTIM, so steady multicast traffic builds a backlog
+that holds the TX pages the other queues need. Unicast traffic then
+stalls for seconds and clients can no longer renew their DHCP lease.
+
+Tested on RTL8723BS with an ath9k client.
+
+Signed-off-by: Luka Gejak <luka.gejak@linux.dev>
+Acked-by: Ping-Ke Shih <pkshih@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261021124318.15993-2-luka.gejak@linux.dev
+---
+ drivers/net/wireless/realtek/rtw88/sdio.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/drivers/net/wireless/realtek/rtw88/sdio.c
++++ b/drivers/net/wireless/realtek/rtw88/sdio.c
+@@ -928,8 +928,12 @@ static int rtw_sdio_tx_write(struct rtw_
+ {
+ 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+ 	enum rtw_tx_queue_type queue = rtw_tx_queue_mapping(skb);
++	u16 q_map = skb_get_queue_mapping(skb);
+ 	struct rtw_sdio_tx_data *tx_data;
+ 
++	if (queue == RTW_TX_QUEUE_HI0 && !rtw_tx_bmc_use_hiq(rtwdev, skb))
++		queue = rtw_tx_ac_to_hwq(q_map);
++
+ 	rtw_sdio_tx_skb_prepare(rtwdev, pkt_info, skb, queue);
+ 
+ 	tx_data = rtw_sdio_get_tx_data(skb);
