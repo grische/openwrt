@@ -46,20 +46,21 @@ nothing() {
 
 # fail <class> <message>, plus KEY=value pairs for failure.env.
 fail() {
-	echo "::error::$2"
+	local class=$1 message=$2
+	shift 2
+	echo "::error::$message"
 	{
-		printf 'CLASS=%q\n' "$1"
+		printf 'CLASS=%q\n' "$class"
 		printf 'STAGE=%q\n' promote
-		printf 'MESSAGE=%q\n' "$2"
+		printf 'MESSAGE=%q\n' "$message"
 		printf 'CANDIDATE_NEXT=%q\n' "${next:-}"
 		printf 'CANDIDATE_CI_NEXT=%q\n' "${head_sha:-}"
-		shift 2
 		for kv in "$@"; do
 			printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"
 		done
 	} > "$out/failure.env"
 	env_out PROMOTE no
-	env_out REASON "$2"
+	env_out REASON "$message"
 	exit 1
 }
 
