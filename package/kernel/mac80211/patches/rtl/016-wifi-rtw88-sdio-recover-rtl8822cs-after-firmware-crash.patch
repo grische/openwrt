@@ -1,0 +1,36 @@
+From: Christian Schmidbauer <opensource@grische.xyz>
+Subject: [PATCH] wifi: rtw88: sdio: recover RTL8822CS after a firmware crash
+
+The SDIO interrupt handler does not enable or handle the firmware C2H
+interrupt. After a firmware crash, the RTL8822CS sets the C2H status
+bit and the firmware crash indicator, but recovery is never queued.
+The device remains unusable until the driver is rebound.
+
+Enable the C2H interrupt for RTL8822C and pass it to the existing
+firmware interrupt handler. Restrict this to the tested chip and handle
+only enabled C2H interrupts.
+
+On a NanoPi R2S Plus, three forced firmware crashes each triggered a
+restart and restored bidirectional open mesh traffic. The same test
+failed with the unmodified SDIO driver.
+
+--- a/drivers/net/wireless/realtek/rtw88/sdio.c
++++ b/drivers/net/wireless/realtek/rtw88/sdio.c
+@@ -678,6 +678,8 @@ static void rtw_sdio_init(struct rtw_dev
+ 	struct rtw_sdio *rtwsdio = (struct rtw_sdio *)rtwdev->priv;
+ 
+ 	rtwsdio->irq_mask = REG_SDIO_HIMR_RX_REQUEST | REG_SDIO_HIMR_CPWM1;
++	if (rtwdev->chip->id == RTW_CHIP_TYPE_8822C)
++		rtwsdio->irq_mask |= REG_SDIO_HIMR_C2HCMD;
+ }
+ 
+ static void rtw_sdio_enable_rx_aggregation(struct rtw_dev *rtwdev)
+@@ -1092,6 +1094,8 @@ static void rtw_sdio_handle_interrupt(st
+ 		hisr &= ~REG_SDIO_HISR_RX_REQUEST;
+ 		rtw_sdio_rx_isr(rtwdev);
+ 	}
++	if (hisr & rtwsdio->irq_mask & REG_SDIO_HISR_C2HCMD)
++		rtw_fw_c2h_cmd_isr(rtwdev);
+ 
+ 	rtw_write32(rtwdev, REG_SDIO_HISR, hisr);
+ 
