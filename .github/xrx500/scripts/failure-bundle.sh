@@ -32,13 +32,17 @@ if [ "${1:-}" = --collect ]; then
 	in=$2
 	check=$in/xrx500-state
 	push=$in/xrx500-push-state
+	# download-artifact extracts a single matching artifact directly into in.
+	if [ -d "$in" ] && [ ! -d "$check" ] && [ ! -d "$push" ]; then
+		check=$in
+	fi
 	tmp=$(mktemp -d)
 	# LOG in a failure.env is relative to its job's state directory, which
 	# lands in logs/ under the name of its artifact.
 	if [ -f "$push/failure.env" ]; then
-		sed 's|^LOG=|LOG=xrx500-push-state/|' "$push/failure.env" > "$tmp/failure.env"
+		sed "s|^LOG=|LOG=${push##*/}/|" "$push/failure.env" > "$tmp/failure.env"
 	elif [ -f "$check/failure.env" ]; then
-		sed 's|^LOG=|LOG=xrx500-state/|' "$check/failure.env" > "$tmp/failure.env"
+		sed "s|^LOG=|LOG=${check##*/}/|" "$check/failure.env" > "$tmp/failure.env"
 	else
 		cat > "$tmp/failure.env" <<-'EOF'
 		CLASS=transient
