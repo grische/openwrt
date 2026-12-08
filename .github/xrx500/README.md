@@ -76,7 +76,9 @@ They fetch packages from `<url>/targets/intel-mips/xrx500/packages/` and
    the target configuration. It turns off Mesa's LLVM drivers, because LLVM
    alone takes about four hours of a runner and these boards have no GPU. It
    also turns off two Vulkan drivers that would pull in Mesa's Vulkan build
-   regardless.
+   regardless. It also lists hidden symbols that depend on disabled settings,
+   so the planner does not select their build dependencies. Each shard checks
+   after `defconfig` that these settings are still disabled.
 3. **assemble** merges everything, indexes and signs every feed, and fails
    unless `apk verify` accepts each index with the public key. Most packages
    arrive from several jobs, and their build options can depend on what else
