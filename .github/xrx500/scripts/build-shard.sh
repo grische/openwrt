@@ -107,6 +107,7 @@ sed -n 's/^CONFIG_PACKAGE_\(.*\)=[ym]$/\1/p' .config |
 	sed 's/.*/# CONFIG_PACKAGE_& is not set/' .config.defaults
 } > .config
 make defconfig
+bash "$ci/scripts/check-shard-config.sh" "$ci/shard.config" .config
 
 # defconfig drops what this target cannot build, e.g. packages for other
 # architectures.
