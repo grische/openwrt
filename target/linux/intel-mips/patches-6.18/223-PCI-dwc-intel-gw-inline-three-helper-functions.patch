@@ -1,0 +1,81 @@
+From f2b478772d0b7cfeb37e32cae8317127f39f99d0 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Mon, 4 Jan 2021 21:36:08 +0100
+Subject: [PATCH 20/39] PCI: dwc/intel-gw: inline three helper functions
+
+The pcie-intel-gw defines four helper functions for DBI register
+accesses. Each of these helper functions is only used once:
+- pcie_rc_cfg_rd
+- pcie_rc_cfg_wr
+- pcie_rc_cfg_wr_mask
+
+Inline the code from these functions to make the driver more compact.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit e2137dc1f8b6277d5741f67d9cae5c6f44b39505)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 27 +++++++---------------
+ 1 file changed, 8 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 9697ec86626..8aca3c2361d 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -105,22 +105,6 @@ static void pcie_app_wr_mask(struct intel_pcie *pcie, u32 ofs,
+ 	pcie_update_bits(pcie->app_base, ofs, mask, val);
+ }
+ 
+-static inline u32 pcie_rc_cfg_rd(struct intel_pcie *pcie, u32 ofs)
+-{
+-	return dw_pcie_readl_dbi(&pcie->pci, ofs);
+-}
+-
+-static inline void pcie_rc_cfg_wr(struct intel_pcie *pcie, u32 ofs, u32 val)
+-{
+-	dw_pcie_writel_dbi(&pcie->pci, ofs, val);
+-}
+-
+-static void pcie_rc_cfg_wr_mask(struct intel_pcie *pcie, u32 ofs,
+-				u32 mask, u32 val)
+-{
+-	pcie_update_bits(pcie->pci.dbi_base, ofs, mask, val);
+-}
+-
+ static void intel_pcie_ltssm_enable(struct intel_pcie *pcie)
+ {
+ 	pcie_app_wr_mask(pcie, PCIE_APP_CCR, PCIE_APP_CCR_LTSSM_ENABLE,
+@@ -137,10 +121,10 @@ static void intel_pcie_link_setup(struct intel_pcie *pcie)
+ 	u32 val;
+ 	u8 offset = dw_pcie_find_capability(&pcie->pci, PCI_CAP_ID_EXP);
+ 
+-	val = pcie_rc_cfg_rd(pcie, offset + PCI_EXP_LNKCTL);
++	val = dw_pcie_readl_dbi(&pcie->pci, offset + PCI_EXP_LNKCTL);
+ 
+ 	val &= ~(PCI_EXP_LNKCTL_LD | PCI_EXP_LNKCTL_ASPMC);
+-	pcie_rc_cfg_wr(pcie, offset + PCI_EXP_LNKCTL, val);
++	dw_pcie_writel_dbi(&pcie->pci, offset + PCI_EXP_LNKCTL, val);
+ }
+ 
+ static void intel_pcie_init_n_fts(struct dw_pcie *pci)
+@@ -284,12 +268,17 @@ static int intel_pcie_wait_l2(struct intel_pcie *pcie)
+ 
+ static void intel_pcie_turn_off(struct intel_pcie *pcie)
+ {
++	u32 value;
++
+ 	if (dw_pcie_link_up(&pcie->pci))
+ 		intel_pcie_wait_l2(pcie);
+ 
+ 	/* Put endpoint device in reset state */
+ 	intel_pcie_device_rst_assert(pcie);
+-	pcie_rc_cfg_wr_mask(pcie, PCI_COMMAND, PCI_COMMAND_MEMORY, 0);
++
++	value = dw_pcie_readl_dbi(&pcie->pci, PCI_COMMAND);
++	value &= PCI_COMMAND_MEMORY;
++	dw_pcie_writel_dbi(&pcie->pci, PCI_COMMAND, value);
+ }
+ 
+ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+-- 
+2.56.1
+

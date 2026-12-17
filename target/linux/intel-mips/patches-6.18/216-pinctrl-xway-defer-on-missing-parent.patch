@@ -1,0 +1,14 @@
+The EIU irqchip is a platform driver too and can probe after
+pinctrl-xway. Returning -ENODEV when the parent IRQ domain is not
+registered yet fails the probe permanently and every GPIO consumer on
+the board defers forever. Defer instead.
+
+--- a/drivers/pinctrl/pinctrl-xway.c
++++ b/drivers/pinctrl/pinctrl-xway.c
+@@ -1540,7 +1540,7 @@
+ 	of_node_put(parent_irq_node);
+ 
+ 	if (!parent_irq_domain)
+-		return dev_err_probe(&pdev->dev, -ENODEV,
++		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
+ 				     "No parent IRQ domain found\n");

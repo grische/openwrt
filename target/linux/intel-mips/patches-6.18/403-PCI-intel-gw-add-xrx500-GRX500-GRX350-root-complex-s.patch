@@ -143,11 +143,17 @@ past the end of the one-megabyte "dbi" mapping.
 Assisted-by: Claude:claude-opus-5
 Signed-off-by: Grische <github@grische.xyz>
 
+[dwmw2: rebased onto the Lantiq xRX200/xRX300 intel-gw series: the ops
+ are now embedded by value in struct intel_pcie_soc, the application
+ block is reached through a regmap, the reset-line skip rides the
+ series' phy_resets_core flag, and the INTx unmask goes through an
+ irn_mask the other SoCs set to the old full set.]
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+
 diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
-index 5d34ca9ba069..9be70d5fc536 100644
 --- a/drivers/pci/controller/dwc/pcie-intel-gw.c
 +++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
-@@ -9,11 +9,13 @@
+@@ -9,6 +9,7 @@
  #include <linux/clk.h>
  #include <linux/gpio/consumer.h>
  #include <linux/iopoll.h>
@@ -155,15 +161,9 @@ index 5d34ca9ba069..9be70d5fc536 100644
  #include <linux/mod_devicetable.h>
  #include <linux/pci_regs.h>
  #include <linux/phy/phy.h>
- #include <linux/platform_device.h>
- #include <linux/property.h>
-+#include <linux/regmap.h>
- #include <linux/reset.h>
+@@ -64,13 +65,24 @@
  
- #include "../../pci.h"
-@@ -49,13 +51,30 @@
- #define PCIE_APP_IRN_SYS_ERR_RC		BIT(29)
- #define PCIE_APP_INTX_OFST		12
+ #define PCIE_APP_IRNICR				0xFC
  
 +#define PCIE_APP_IRN_INTX \
 +	(PCIE_APP_IRN_INTA | PCIE_APP_IRN_INTB | \
@@ -185,35 +185,26 @@ index 5d34ca9ba069..9be70d5fc536 100644
 + * and "intel,outbound-shift" in the devicetree.
 + */
 +#define PCIE_CHIPTOP_ENDIAN		0x4c
-+
-+/* xRX500 decodes its 8 MiB config window with only three bits of bus number */
-+#define PCIE_XRX500_CFG_BUS(x)		(((x) & 0x7) << 20)
-+#define PCIE_XRX500_CFG_DEV(x)		(((x) & 0x1f) << 15)
-+#define PCIE_XRX500_CFG_FUNC(x)		(((x) & 0x7) << 12)
-+#define PCIE_XRX500_CFG_REG(x)		((x) & 0xffc)
  
  #define RESET_INTERVAL_MS		100
  
-@@ -65,12 +84,17 @@
-  * @host_ops: DesignWare host bridge hooks for this SoC
-  * @irn_mask: Application logic interrupts to unmask once the link is up
-  * @core_rst_optional: SoC has no core reset line of its own
-+ * @native_ecam: Glue decodes the config window itself, keep generic ECAM away
-+ * @needs_endian_syscon: Byte swapping lives outside the controller, "intel,syscon"
-+ *			 is not optional here
-  */
- struct intel_pcie_soc {
- 	const struct dw_pcie_ops	*dw_pcie_ops;
- 	const struct dw_pcie_host_ops	*host_ops;
- 	u32				irn_mask;
- 	bool				core_rst_optional;
-+	bool				native_ecam;
-+	bool				needs_endian_syscon;
+@@ -83,7 +95,10 @@
+ 	const struct dw_pcie_ops		dw_pcie_ops;
+ 	const struct dw_pcie_host_ops		dw_pcie_host_ops;
+ 	const struct regmap_access_table	*app_regmap_rd_table;
++	u32					irn_mask;
+ 	bool					phy_resets_core;
++	bool					native_ecam;
++	bool					needs_endian_syscon;
  };
  
  struct intel_pcie {
-@@ -82,6 +106,11 @@ struct intel_pcie {
- 	struct clk		*core_clk;
+@@ -92,9 +107,15 @@
+ 	struct regmap		*app_regmap;
+ 	struct gpio_desc	*reset_gpio;
+ 	u32			rst_intrvl;
++	u32			irn_mask;
+ 	struct clk_bulk_data	clks[3];
  	struct reset_control	*core_rst;
  	struct phy		*phy;
 +	struct regmap		*syscon;
@@ -223,10 +214,10 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	u32			outbound_swap;
  };
  
- static void pcie_update_bits(void __iomem *base, u32 ofs, u32 mask, u32 val)
-@@ -122,6 +151,137 @@ static void pcie_rc_cfg_wr_mask(struct intel_pcie *pcie, u32 ofs,
- 	pcie_update_bits(pcie->pci.dbi_base, ofs, mask, val);
- }
+ static const struct regmap_range intel_pcie_app_regmap_rd_ranges[] = {
+@@ -184,6 +205,132 @@
+ 	.write = pci_generic_config_write32,
+ };
  
 +/*
 + * The xRX500 answers DBI and configuration reads with a numerically correct
@@ -262,11 +253,6 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +
 +	writel((readl(addr) & ~mask) | ((val << shift) & mask), addr);
 +}
-+
-+static const struct dw_pcie_ops intel_pcie_xrx500_ops = {
-+	.read_dbi	= intel_pcie_xrx500_read_dbi,
-+	.write_dbi	= intel_pcie_xrx500_write_dbi,
-+};
 +
 +/*
 + * The root bus does not go through .read_dbi/.write_dbi -- dw_pcie_ops
@@ -307,10 +293,10 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	if (!dw_pcie_link_up(to_dw_pcie_from_pp(pp)))
 +		return NULL;
 +
-+	return pp->va_cfg0_base + (PCIE_XRX500_CFG_BUS(bus->number) |
-+				   PCIE_XRX500_CFG_DEV(PCI_SLOT(devfn)) |
-+				   PCIE_XRX500_CFG_FUNC(PCI_FUNC(devfn)) |
-+				   PCIE_XRX500_CFG_REG(where));
++	return pp->va_cfg0_base + (((bus->number & 0x7) << 20) |
++				   (PCI_SLOT(devfn) << 15) |
++				   (PCI_FUNC(devfn) << 12) |
++				   (where & 0xffc));
 +}
 +
 +/*
@@ -361,8 +347,17 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +
  static void intel_pcie_ltssm_enable(struct intel_pcie *pcie)
  {
- 	pcie_app_wr_mask(pcie, PCIE_APP_CCR, PCIE_APP_CCR_LTSSM_ENABLE,
-@@ -261,6 +421,51 @@ static int intel_pcie_get_resources(struct platform_device *pdev)
+ 	regmap_update_bits(pcie->app_regmap, PCIE_APP_CCR,
+@@ -278,7 +425,7 @@
+ static void intel_pcie_core_irq_disable(struct intel_pcie *pcie)
+ {
+ 	regmap_write(pcie->app_regmap, PCIE_APP_IRNEN, 0);
+-	regmap_write(pcie->app_regmap, PCIE_APP_IRNCR, PCIE_APP_IRN_INT);
++	regmap_write(pcie->app_regmap, PCIE_APP_IRNCR, pcie->irn_mask);
+ }
+ 
+ static int intel_pcie_get_resources(struct platform_device *pdev,
+@@ -344,6 +491,51 @@
  		return ret;
  	}
  
@@ -377,7 +372,7 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	 * the property is absent and when the lookup fails, so the two cases
 +	 * have to be told apart by checking for the property first.
 +	 */
-+	if (pcie->soc->needs_endian_syscon && !pcie->syscon)
++	if (data->needs_endian_syscon && !pcie->syscon)
 +		return dev_err_probe(dev, -EINVAL,
 +				     "\"intel,syscon\" is required on this SoC\n");
 +
@@ -414,7 +409,7 @@ index 5d34ca9ba069..9be70d5fc536 100644
  	return 0;
  }
  
-@@ -302,6 +507,17 @@ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+@@ -391,6 +583,17 @@
  	int ret;
  	struct dw_pcie *pci = &pcie->pci;
  
@@ -429,10 +424,10 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	 */
 +	intel_pcie_endian_setup(pcie);
 +
- 	intel_pcie_core_rst_assert(pcie);
- 	intel_pcie_device_rst_assert(pcie);
- 	intel_pcie_core_rst_deassert(pcie);
-@@ -336,6 +552,12 @@ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(pcie->clks), pcie->clks);
+ 	if (ret) {
+ 		dev_err(pcie->pci.dev, "Failed to enable the clocks: %d\n",
+@@ -429,9 +632,15 @@
  	if (ret)
  		goto err;
  
@@ -440,18 +435,39 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	 * Clear any pending status before unmasking, as the vendor driver
 +	 * does per pin.
 +	 */
-+	pcie_app_wr(pcie, PCIE_APP_IRNCR, pcie->soc->irn_mask);
++	regmap_write(pcie->app_regmap, PCIE_APP_IRNCR, pcie->irn_mask);
 +
  	/* Enable integrated interrupts */
- 	pcie_app_wr_mask(pcie, PCIE_APP_IRNEN, pcie->soc->irn_mask,
- 			 pcie->soc->irn_mask);
-@@ -407,12 +629,58 @@ static const struct dw_pcie_host_ops intel_pcie_dw_ops = {
- 	.init = intel_pcie_rc_init,
+-	regmap_update_bits(pcie->app_regmap, PCIE_APP_IRNEN, PCIE_APP_IRN_INT,
+-			   PCIE_APP_IRN_INT);
++	regmap_update_bits(pcie->app_regmap, PCIE_APP_IRNEN, pcie->irn_mask,
++			   pcie->irn_mask);
+ 
+ 	return 0;
+ 
+@@ -568,6 +777,7 @@
+ 		.init = intel_pcie_rc_init,
+ 	},
+ 	.app_regmap_rd_table	= &intel_pcie_app_regmap_rd_table,
++	.irn_mask		= PCIE_APP_IRN_INT,
+ 	.phy_resets_core	= false,
+ };
+ 
+@@ -581,9 +791,64 @@
+ 		.init = lantiq_pcie_rc_init,
+ 	},
+ 	.app_regmap_rd_table	= &lantiq_pcie_app_regmap_rd_table,
++	.irn_mask		= PCIE_APP_IRN_INT,
+ 	.phy_resets_core	= true,
  };
  
 +/*
 + * INTx only: INTA-D reach the GIC over their own lines, and there is no MSI
-+ * controller behind this root complex.
++ * controller behind this root complex. Supplying .msi_init keeps the
++ * DesignWare built-in MSI controller out: dw_pcie_host_init() derives
++ * pp->has_msi_ctrl from the absence of an .msi_init hook, and the fallback
++ * would take over the application block's "ir" line as a chained MSI
++ * demultiplexer.
 + */
 +static int intel_pcie_xrx500_msi_init(struct dw_pcie_rp *pp)
 +{
@@ -466,27 +482,24 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	return intel_pcie_rc_init(pp);
 +}
 +
-+static const struct dw_pcie_host_ops intel_pcie_xrx500_dw_ops = {
-+	.init = intel_pcie_xrx500_rc_init,
-+	.msi_init = intel_pcie_xrx500_msi_init,
-+};
-+
- static const struct intel_pcie_soc lgm_pcie_soc = {
- 	.dw_pcie_ops		= &intel_pcie_ops,
- 	.host_ops		= &intel_pcie_dw_ops,
- 	.irn_mask		= PCIE_APP_IRN_INT,
- };
- 
 +static const struct intel_pcie_soc xrx500_pcie_soc = {
-+	.dw_pcie_ops		= &intel_pcie_xrx500_ops,
-+	.host_ops		= &intel_pcie_xrx500_dw_ops,
++	.dw_pcie_ops		= {
++		.read_dbi = intel_pcie_xrx500_read_dbi,
++		.write_dbi = intel_pcie_xrx500_write_dbi,
++	},
++	.dw_pcie_host_ops	= {
++		.init = intel_pcie_xrx500_rc_init,
++		.msi_init = intel_pcie_xrx500_msi_init,
++	},
++	.app_regmap_rd_table	= &intel_pcie_app_regmap_rd_table,
 +	/* Unmask the INTx sources and nothing else. */
 +	.irn_mask		= PCIE_APP_IRN_INTX,
 +	/*
-+	 * No core reset of its own: the controller leaves reset with the block
-+	 * it sits in, and the vendor devicetree describes no "resets" here.
++	 * No core reset line of its own: the controller leaves reset with
++	 * the block it sits in, and the vendor devicetree describes no
++	 * "resets" here.
 +	 */
-+	.core_rst_optional	= true,
++	.phy_resets_core	= true,
 +	/*
 +	 * The controller decodes the "config" window itself; it is not
 +	 * ECAM-shaped, so the bus number is masked to three bits and
@@ -495,8 +508,9 @@ index 5d34ca9ba069..9be70d5fc536 100644
 +	.native_ecam		= true,
 +	/*
 +	 * Byte swapping for this SoC is in the chiptop syscon rather than in
-+	 * the controller, so an absent regmap is not a missing nicety, it is a
-+	 * datapath left in an unknown endianness. See intel_pcie_get_resources().
++	 * the controller, so an absent regmap is not a missing nicety, it is
++	 * a datapath left in an unknown endianness. See
++	 * intel_pcie_get_resources().
 +	 */
 +	.needs_endian_syscon	= true,
 +};
@@ -504,19 +518,27 @@ index 5d34ca9ba069..9be70d5fc536 100644
  static int intel_pcie_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -445,6 +713,7 @@ static int intel_pcie_probe(struct platform_device *pdev)
+@@ -606,6 +871,7 @@
+ 	pci->dev = dev;
+ 	pci->use_parent_dt_ranges = true;
+ 	pp = &pci->pp;
++	pcie->irn_mask = data->irn_mask;
  
- 	pci->ops = pcie->soc->dw_pcie_ops;
- 	pp->ops = pcie->soc->host_ops;
-+	pp->native_ecam = pcie->soc->native_ecam;
+ 	ret = intel_pcie_get_resources(pdev, data);
+ 	if (ret)
+@@ -617,6 +883,7 @@
+ 
+ 	pci->ops = &data->dw_pcie_ops;
+ 	pp->ops = &data->dw_pcie_host_ops;
++	pp->native_ecam = data->native_ecam;
  
  	ret = dw_pcie_host_init(pp);
  	if (ret) {
-@@ -462,6 +731,7 @@ static const struct dev_pm_ops intel_pcie_pm_ops = {
+@@ -643,6 +910,7 @@
  
  static const struct of_device_id of_intel_pcie_match[] = {
- 	{ .compatible = "intel,lgm-pcie", .data = &lgm_pcie_soc },
+ 	{ .compatible = "intel,lgm-pcie", .data = &pcie_data },
 +	{ .compatible = "intel,xrx500-pcie", .data = &xrx500_pcie_soc },
+ 	{ .compatible = "lantiq,xrx200-pcie", .data = &lantiq_pcie_data },
+ 	{ .compatible = "lantiq,xrx300-pcie", .data = &lantiq_pcie_data },
  	{}
- };
- 

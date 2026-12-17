@@ -1,0 +1,56 @@
+From 25abf521212e4fcfb37ea24eb872f62bf108b353 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Mon, 30 May 2022 00:17:39 +0200
+Subject: [PATCH 38/39] pinctrl: xway: Drop EXIN functions from pins which
+ don't support it - WiP
+
+WiP
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 9b65d0d527ab03f5d88bd57916badbb21ef341a3)
+---
+ drivers/pinctrl/pinctrl-xway.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/pinctrl/pinctrl-xway.c b/drivers/pinctrl/pinctrl-xway.c
+index 720178e78f2..f43f6ba1ad7 100644
+--- a/drivers/pinctrl/pinctrl-xway.c
++++ b/drivers/pinctrl/pinctrl-xway.c
+@@ -455,7 +455,7 @@ static const struct ltq_mfp_pin xrx100_mfp[] = {
+ 	MFP_XWAY(GPIO43, GPIO,	MDIO,	NONE,	NONE),
+ 	MFP_XWAY(GPIO44, GPIO,	MII,	SIN,	NONE),
+ 	MFP_XWAY(GPIO45, GPIO,	MII,	NONE,	SIN),
+-	MFP_XWAY(GPIO46, GPIO,	MII,	NONE,	EXIN),
++	MFP_XWAY(GPIO46, GPIO,	MII,	NONE,	NONE),
+ 	MFP_XWAY(GPIO47, GPIO,	MII,	NONE,	SIN),
+ 	MFP_XWAY(GPIO48, GPIO,	EBU,	NONE,	NONE),
+ 	MFP_XWAY(GPIO49, GPIO,	EBU,	NONE,	NONE),
+@@ -651,14 +651,14 @@ static const struct ltq_mfp_pin xrx200_mfp[] = {
+ 	MFP_XWAY(GPIO26, GPIO,	EBU,	TDM,	SDIO),
+ 	MFP_XWAY(GPIO27, GPIO,	TDM,	SDIO,	USIF),
+ 	MFP_XWAY(GPIO28, GPIO,	GPT,	PCI,	SDIO),
+-	MFP_XWAY(GPIO29, GPIO,	PCI,	CBUS,	EXIN),
++	MFP_XWAY(GPIO29, GPIO,	PCI,	CBUS,	NONE),
+ 	MFP_XWAY(GPIO30, GPIO,	PCI,	CBUS,	NONE),
+ 	MFP_XWAY(GPIO31, GPIO,	EBU,	PCI,	NONE),
+ 	MFP_XWAY(GPIO32, GPIO,	MII,	NONE,	EBU),
+ 	MFP_XWAY(GPIO33, GPIO,	MII,	NONE,	EBU),
+ 	MFP_XWAY(GPIO34, GPIO,	SIN,	SSI,	NONE),
+ 	MFP_XWAY(GPIO35, GPIO,	SIN,	SSI,	NONE),
+-	MFP_XWAY(GPIO36, GPIO,	SIN,	SSI,	EXIN),
++	MFP_XWAY(GPIO36, GPIO,	SIN,	SSI,	NONE),
+ 	MFP_XWAY(GPIO37, GPIO,	USIF,	NONE,	PCI),
+ 	MFP_XWAY(GPIO38, GPIO,	PCI,	USIF,	NONE),
+ 	MFP_XWAY(GPIO39, GPIO,	USIF,	EXIN,	NONE),
+@@ -668,7 +668,7 @@ static const struct ltq_mfp_pin xrx200_mfp[] = {
+ 	MFP_XWAY(GPIO43, GPIO,	MDIO,	NONE,	NONE),
+ 	MFP_XWAY(GPIO44, GPIO,	MII,	SIN,	GPHY),
+ 	MFP_XWAY(GPIO45, GPIO,	MII,	GPHY,	SIN),
+-	MFP_XWAY(GPIO46, GPIO,	MII,	NONE,	EXIN),
++	MFP_XWAY(GPIO46, GPIO,	MII,	NONE,	NONE),
+ 	MFP_XWAY(GPIO47, GPIO,	MII,	GPHY,	SIN),
+ 	MFP_XWAY(GPIO48, GPIO,	EBU,	NONE,	NONE),
+ 	MFP_XWAY(GPIO49, GPIO,	EBU,	NONE,	NONE),
+-- 
+2.56.1
+

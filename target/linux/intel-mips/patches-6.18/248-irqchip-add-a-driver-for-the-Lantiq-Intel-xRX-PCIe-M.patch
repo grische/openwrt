@@ -1,24 +1,76 @@
+From 3d534ae1de2d94b62df83451b3f7e4a9c2499f37 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Date: Tue, 15 Dec 2026 17:08:13 +0000
+Subject: [PATCH 39/39] irqchip: add a driver for the Lantiq/Intel xRX PCIe MSI
+ PICs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Each PCIe root complex on Lantiq xRX200/xRX300 and Intel xRX500
+(GRX350/GRX550) SoCs is paired with an MSI PIC: the DesignWare core
+cannot terminate MSI writes itself, so this block snoops memory writes
+to a dedicated AHB window, matches the 16-bit message data against a
+16-entry table, and raises one of up to 8 parent interrupt lines per
+matching entry.
+
+The driver is a hierarchical irqchip stacked on the parent interrupt
+controller (the hierarchical ICU on xRX200/xRX300, the MIPS GIC on
+xRX500), derived from Martin Blumenstingl's irq-lantiq-msi-pic.c.
+
+The PIC compares message data in the byte order the AHB delivers it,
+so its endian register must mirror the inbound byte-swapper in front
+of the port it serves: always-on on xRX200/xRX300, per-port on xRX500
+(the "intel,inbound-swap" property, found through the port node whose
+msi-parent references this PIC).
+
+Root ports themselves are kept on INTx by an early fixup: if portdrv
+enables MSI on a root port, the DWC core terminates inbound writes
+matching the root port's MSI capability address instead of forwarding
+them to the AHB, and all PIC vectors share one message address, so
+that would break every endpoint MSI behind that port (established on
+xRX200 hardware).
+
+The register programming model and the root-port fixup are proven on
+xRX200 hardware (ath10k QCA988x in a BT Home Hub 5A, single vector,
+no spurious interrupts) — but with a chained variant of this driver
+on the flat ICU. This hierarchical driver is itself untested on
+hardware so far, as are multi-MSI and the xRX500.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+ drivers/irqchip/Kconfig                    |  10 +
+ drivers/irqchip/Makefile                   |   1 +
+ drivers/irqchip/irq-intel-xrx500-msi-pic.c | 419 +++++++++++++++++++++
+ 3 files changed, 430 insertions(+)
+ create mode 100644 drivers/irqchip/irq-intel-xrx500-msi-pic.c
+
+diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
+index fa120255239..a80d8d79442 100644
 --- a/drivers/irqchip/Kconfig
 +++ b/drivers/irqchip/Kconfig
-@@ -567,6 +567,15 @@
+@@ -567,6 +567,16 @@ config IMX_MU_MSI
  
  	  If unsure, say N
  
 +config INTEL_XRX500_MSI_PIC
-+	bool "Intel xRX500 PCIe MSI PIC"
-+	depends on INTEL_MIPS && PCI_MSI
++	bool "Intel/Lantiq xRX PCIe MSI PIC"
++	depends on PCI_MSI
++	depends on SOC_TYPE_XWAY || COMPILE_TEST
 +	select IRQ_DOMAIN_HIERARCHY
 +	help
 +	  Provide a driver for the MSI programmable interrupt controllers
-+	  paired with the PCIe root complexes on Intel xRX500
-+	  (GRX350/GRX550) SoCs.
++	  paired with the PCIe root complexes on Lantiq xRX200/xRX300 and
++	  Intel xRX500 (GRX350/GRX550) SoCs.
 +
  config LS1X_IRQ
  	bool "Loongson-1 Interrupt Controller"
  	depends on MACH_LOONGSON32
+diff --git a/drivers/irqchip/Makefile b/drivers/irqchip/Makefile
+index 3cc0318df80..a16be202049 100644
 --- a/drivers/irqchip/Makefile
 +++ b/drivers/irqchip/Makefile
-@@ -113,6 +113,7 @@
+@@ -113,6 +113,7 @@ obj-$(CONFIG_ACLINT_SSWI)		+= irq-aclint-sswi.o
  obj-$(CONFIG_IMX_IRQSTEER)		+= irq-imx-irqsteer.o
  obj-$(CONFIG_IMX_INTMUX)		+= irq-imx-intmux.o
  obj-$(CONFIG_IMX_MU_MSI)		+= irq-imx-mu-msi.o
@@ -26,9 +78,12 @@
  obj-$(CONFIG_MADERA_IRQ)		+= irq-madera.o
  obj-$(CONFIG_LAN966X_OIC)		+= irq-lan966x-oic.o
  obj-$(CONFIG_LS1X_IRQ)			+= irq-ls1x.o
+diff --git a/drivers/irqchip/irq-intel-xrx500-msi-pic.c b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
+new file mode 100644
+index 00000000000..c7efc7576c5
 --- /dev/null
 +++ b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,419 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel xRX500 (GRX350/GRX550) PCIe MSI Programmable Interrupt Controller.
@@ -45,8 +100,8 @@
 + * Derived from Martin Blumenstingl's irq-lantiq-msi-pic.c (hierarchical
 + * variant, lantiq-pcie-20220602 branch), itself based on the vendor
 + * (UGW) BSP for the xRX500 SoC (Copyright (C) 2018 Intel Corporation).
-+ * The same block exists on the Lantiq xRX200/xRX300, where the flat ICU
-+ * needs a chained variant of this driver instead.
++ * The same block exists on the Lantiq xRX200/xRX300, as a child of the
++ * (hierarchical) ICU instead of the GIC.
 + */
 +
 +#include <linux/bitfield.h>
@@ -63,6 +118,7 @@
 +#include <linux/of_irq.h>
 +#include <linux/pci.h>
 +#include <linux/platform_device.h>
++#include <linux/property.h>
 +
 +#define XRX500_MSI_PIC_TABLE(n)			(0x4 * (n))
 +#define XRX500_MSI_PIC_TABLE_INT_DISABLE	BIT(31)
@@ -79,6 +135,10 @@
 +
 +/* Keep the low bits clear: multi-MSI modifies them to pick a vector */
 +#define XRX500_MSI_PIC_BASE_DATA		0x4ae0
++
++struct xrx500_msi_pic_match_data {
++	bool always_inbound_swap;
++};
 +
 +struct xrx500_msi_pic {
 +	struct device		*dev;
@@ -322,11 +382,16 @@
 +{
 +	struct device *dev = &pdev->dev;
 +	struct fwnode_handle *fwnode = dev_fwnode(dev);
++	const struct xrx500_msi_pic_match_data *match_data;
 +	struct irq_domain *parent_domain;
 +	struct xrx500_msi_pic *priv;
 +	struct resource *msi_res;
 +	struct clk *clk;
 +	int i;
++
++	match_data = device_get_match_data(dev);
++	if (!match_data)
++		return -ENODEV;
 +
 +	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 +	if (!priv)
@@ -365,14 +430,16 @@
 +
 +	/*
 +	 * The PIC compares the message data in the byte order the AHB
-+	 * delivers it, which depends on the chiptop inbound byte-swapper
-+	 * of the port this PIC serves. The root complex driver enables
-+	 * that swapper when the port's node has "intel,inbound-swap" and
++	 * delivers it, which depends on the inbound byte-swapper in
++	 * front of the port this PIC serves. On xRX200/xRX300 that
++	 * swapper is always on. On xRX500 the root complex driver
++	 * enables it when the port's node has "intel,inbound-swap" and
 +	 * the CPU is big-endian; apply the same condition to the same
 +	 * property, found through the port's msi-parent reference.
 +	 */
 +	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) &&
-+	    xrx500_msi_pic_port_inbound_swap(dev->of_node))
++	    (match_data->always_inbound_swap ||
++	     xrx500_msi_pic_port_inbound_swap(dev->of_node)))
 +		iowrite32be(XRX500_MSI_PIC_ENDIAN_BIG,
 +			    priv->pic_base + XRX500_MSI_PIC_ENDIAN);
 +	else
@@ -411,8 +478,18 @@
 +	return 0;
 +}
 +
++static const struct xrx500_msi_pic_match_data xrx500_msi_pic_data = {
++	.always_inbound_swap	= false,
++};
++
++static const struct xrx500_msi_pic_match_data xrx200_msi_pic_data = {
++	.always_inbound_swap	= true,
++};
++
 +static const struct of_device_id xrx500_msi_pic_of_match[] = {
-+	{ .compatible = "intel,xrx500-msi-pic" },
++	{ .compatible = "intel,xrx500-msi-pic", .data = &xrx500_msi_pic_data },
++	{ .compatible = "lantiq,xrx200-msi-pic", .data = &xrx200_msi_pic_data },
++	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx200_msi_pic_data },
 +	{ /* sentinel */ }
 +};
 +MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
@@ -426,3 +503,6 @@
 +	},
 +};
 +builtin_platform_driver(xrx500_msi_pic_driver);
+-- 
+2.56.1
+

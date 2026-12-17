@@ -1,0 +1,64 @@
+From f162cbd4669f4f5d4340f66fb20cb5cfb84e7e96 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Thu, 26 May 2022 05:30:57 +0200
+Subject: [PATCH 16/39] MIPS: dts: lantiq: danube: Switch to the updated ICU
+ bindings
+
+ICU now takes the MIPS CPU interrupt controller's interrupts as inputs.
+This means that the IRQ numbering changes as the 8 MIPS CPU interrupts
+are not part of the ICU interrupt space anymore.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 77bd9028ff798d058a109d3c8303bb62a66cee11)
+---
+ arch/mips/boot/dts/lantiq/danube.dtsi | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/arch/mips/boot/dts/lantiq/danube.dtsi b/arch/mips/boot/dts/lantiq/danube.dtsi
+index 89e2326c91f..fc1afdc93f2 100644
+--- a/arch/mips/boot/dts/lantiq/danube.dtsi
++++ b/arch/mips/boot/dts/lantiq/danube.dtsi
+@@ -14,6 +14,13 @@ cpu@0 {
+ 		};
+ 	};
+ 
++	cpu_irqc: interrupt-controller {
++		compatible = "mti,cpu-interrupt-controller";
++
++		interrupt-controller;
++		#interrupt-cells = <1>;
++	};
++
+ 	biu@1f800000 {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+@@ -26,6 +33,8 @@ icu0: icu@80200 {
+ 			interrupt-controller;
+ 			compatible = "lantiq,icu";
+ 			reg = <0x80200 0x120>;
++			interrupt-parent = <&cpu_irqc>;
++			interrupts = <2>, <3>, <4>, <5>, <6>;
+ 		};
+ 
+ 		watchdog@803f0 {
+@@ -81,7 +90,7 @@ serial@e100c00 {
+ 			compatible = "lantiq,asc";
+ 			reg = <0xe100c00 0x400>;
+ 			interrupt-parent = <&icu0>;
+-			interrupts = <112 113 114>;
++			interrupts = <104>, <105>, <106>;
+ 		};
+ 
+ 		dma0: dma@e104100 {
+@@ -93,7 +102,7 @@ ebu0: ebu@e105300 {
+ 			compatible = "lantiq,ebu-xway";
+ 			reg = <0xe105300 0x100>;
+ 			interrupt-parent = <&icu0>;
+-			lantiq,pci-inta = <30>;
++			lantiq,pci-inta = <22>;
+ 			#interrupt-cells = <2>;
+ 		};
+ 
+-- 
+2.56.1
+

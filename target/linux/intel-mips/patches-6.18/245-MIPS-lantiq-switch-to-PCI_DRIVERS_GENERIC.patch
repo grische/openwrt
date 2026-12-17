@@ -1,0 +1,31 @@
+From 03085729ccd9f38174a65c1acd73627d69ca5dec Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Tue, 5 Jan 2021 00:11:51 +0100
+Subject: [PATCH 36/39] MIPS: lantiq: switch to PCI_DRIVERS_GENERIC
+
+The new in-tree PCIe driver for the Lantiq SoCs requires this. Also the
+existing PCI driver has been converted over to use the generic PCI
+driver framework. Enable PCI_DRIVERS_GENERIC for the Lantiq SOC_XWAY
+target.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit b2f52cff668829f3569ec4f89fc548c24d0b760d)
+---
+ arch/mips/lantiq/Kconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/mips/lantiq/Kconfig b/arch/mips/lantiq/Kconfig
+index e501a84c796..827ecaada02 100644
+--- a/arch/mips/lantiq/Kconfig
++++ b/arch/mips/lantiq/Kconfig
+@@ -20,6 +20,7 @@ config SOC_XWAY
+ 	bool "XWAY"
+ 	select SOC_TYPE_XWAY
+ 	select HAVE_PCI
++	select PCI_DRIVERS_GENERIC
+ 	select MFD_SYSCON
+ 	select MFD_CORE
+ 
+-- 
+2.56.1
+

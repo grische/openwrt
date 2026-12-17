@@ -1,0 +1,53 @@
+From 05e4357509f40b9ad223e7e9d6d93f9d8746905c Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Mon, 4 Jan 2021 23:20:17 +0100
+Subject: [PATCH 29/39] PCI: dwc/intel-gw: add DECLARE_PCI_FIXUP_EARLY to fixup
+ the class code
+
+Lantiq SoCs have an incorrect PCI class code programmed as hardware
+default. On my xRX200 the default class code is PCI_CLASS_BRIDGE_HOST.
+Based on a comment from the vendor driver this seems to affect all
+Infineon and Lantiq SoCs. Add DECLARE_PCI_FIXUP_EARLY to fix-up the
+class code in the same way as the vendor kernel does.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 649ad692bf8fa0e9ed3e7372fcf2c1dd4ad3fbd1)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 7a57c9af7d6..8c1c18c59a4 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -74,6 +74,11 @@
+ 
+ #define RESET_INTERVAL_MS		100
+ 
++#define PCI_VENDOR_ID_INFINEON		0x15D1
++#define PCI_DEVICE_ID_INFINEON_PCIE	0x0011
++#define PCI_VENDOR_ID_LANTIQ		0x1BEF
++#define PCI_DEVICE_ID_LANTIQ_PCIE	0x0011
++
+ struct intel_pcie_soc {
+ 	const struct dw_pcie_ops		dw_pcie_ops;
+ 	const struct dw_pcie_host_ops		dw_pcie_host_ops;
+@@ -622,6 +627,15 @@ static int intel_pcie_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static void lantiq_pcie_fixup_class(struct pci_dev *dev)
++{
++	dev->class = (PCI_CLASS_BRIDGE_PCI << 8) | (dev->class & 0xff);
++}
++DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_INFINEON, PCI_DEVICE_ID_INFINEON_PCIE,
++			lantiq_pcie_fixup_class);
++DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_LANTIQ, PCI_DEVICE_ID_LANTIQ_PCIE,
++			lantiq_pcie_fixup_class);
++
+ static const struct dev_pm_ops intel_pcie_pm_ops = {
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(intel_pcie_suspend_noirq,
+ 				  intel_pcie_resume_noirq)
+-- 
+2.56.1
+

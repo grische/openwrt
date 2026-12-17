@@ -1,0 +1,67 @@
+From 387a64c4241cfff6b92b5da86709c9bf76698359 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Sun, 3 Jan 2021 03:20:11 +0100
+Subject: [PATCH 21/39] PCI: dwc/intel-gw: embed struct dw_pcie_ops instruct
+ intel_pcie_soc
+
+Earlier Lantiq SoCs use a similar PCIe IP as found in the intel-gw SoCs.
+These will need different struct dw_pcie_ops hooks. Embed the struct
+dw_pcie_ops inside struct intel_pcie_soc to per-SoC hooks can be defined
+easily.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit e1e1b9df27a9de6ae81cb6873753ce209dc7752b)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 8aca3c2361d..0d474da81fb 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -73,6 +73,10 @@
+ 
+ #define RESET_INTERVAL_MS		100
+ 
++struct intel_pcie_soc {
++	const struct dw_pcie_ops		dw_pcie_ops;
++};
++
+ struct intel_pcie {
+ 	struct dw_pcie		pci;
+ 	void __iomem		*app_base;
+@@ -384,13 +388,15 @@ static int intel_pcie_rc_init(struct dw_pcie_rp *pp)
+ 	return intel_pcie_host_setup(pcie);
+ }
+ 
+-static const struct dw_pcie_ops intel_pcie_ops = {
+-};
+-
+ static const struct dw_pcie_host_ops intel_pcie_dw_ops = {
+ 	.init = intel_pcie_rc_init,
+ };
+ 
++static const struct intel_pcie_soc pcie_data = {
++	.dw_pcie_ops		= {
++	},
++};
++
+ static int intel_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -417,7 +423,11 @@ static int intel_pcie_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	pci->ops = &intel_pcie_ops;
++	data = device_get_match_data(dev);
++	if (!data)
++		return -ENODEV;
++
++	pci->ops = &data->dw_pcie_ops;
+ 	pp->ops = &intel_pcie_dw_ops;
+ 
+ 	ret = dw_pcie_host_init(pp);
+-- 
+2.56.1
+
