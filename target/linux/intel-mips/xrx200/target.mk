@@ -5,14 +5,7 @@ BOARDNAME:=XRX200 (VR9)
 FEATURES+=nand ramdisk
 CPU_TYPE:=24kc
 
-DEFAULT_PACKAGES+=kmod-leds-gpio kmod-gpio-button-hotplug kmod-dsa-lantiq-gswip \
-	ltq-vdsl-vr9-vectoring-fw-installer \
-	kmod-ltq-vdsl-vr9-mei \
-	kmod-ltq-vdsl-vr9 \
-	kmod-ltq-ptm-vr9 \
-	ltq-vdsl-vr9-app \
-	dsl-vrx200-firmware-xdsl-a \
-	dsl-vrx200-firmware-xdsl-b-patch
+DEFAULT_PACKAGES+=kmod-leds-gpio kmod-gpio-button-hotplug kmod-dsa-lantiq-gswip
 
 define Target/Description
 	Lantiq xRX200 (VR9) family, on the modernized interrupt and PCIe stack

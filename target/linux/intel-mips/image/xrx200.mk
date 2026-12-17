@@ -26,6 +26,12 @@ define Device/lantiqTpLink
 	check-size | append-metadata
 endef
 
+# The VR9 on-SoC DSL stack; only for the VR9 boards, since the xRX330
+# boards take the vr10/VRX320 PCIe stack and the two conflict file-wise.
+VR9_DSL_PACKAGES := ltq-vdsl-vr9-vectoring-fw-installer kmod-ltq-vdsl-vr9-mei \
+	kmod-ltq-vdsl-vr9 kmod-ltq-ptm-vr9 ltq-vdsl-vr9-app \
+	dsl-vrx200-firmware-xdsl-a dsl-vrx200-firmware-xdsl-b-patch
+
 define Device/tplink_tdw8970
   $(Device/dsa-migration)
   $(Device/lantiqTpLink)
@@ -37,7 +43,7 @@ define Device/tplink_tdw8970
   IMAGE_SIZE := 7680k
   DEVICE_PACKAGES := kmod-ath9k wpad-basic-mbedtls kmod-usb-dwc2 \
 	kmod-usb-ledtrig-usbport xrx200-rev1.1-phy11g-firmware \
-	xrx200-rev1.2-phy11g-firmware
+	xrx200-rev1.2-phy11g-firmware $(VR9_DSL_PACKAGES)
   SUPPORTED_DEVICES += TDW8970
 endef
 TARGET_DEVICES += tplink_tdw8970
@@ -51,7 +57,8 @@ define Device/bt_homehub-v5a
   BOARD_NAME := BTHOMEHUBV5A
   DEVICE_PACKAGES := kmod-ath9k kmod-owl-loader kmod-ath10k-ct \
 	ath10k-firmware-qca988x-ct wpad-basic-mbedtls kmod-usb-dwc2 \
-	xrx200-rev1.1-phy11g-firmware xrx200-rev1.2-phy11g-firmware
+	xrx200-rev1.1-phy11g-firmware xrx200-rev1.2-phy11g-firmware \
+	$(VR9_DSL_PACKAGES)
   SUPPORTED_DEVICES += BTHOMEHUBV5A
 endef
 TARGET_DEVICES += bt_homehub-v5a
