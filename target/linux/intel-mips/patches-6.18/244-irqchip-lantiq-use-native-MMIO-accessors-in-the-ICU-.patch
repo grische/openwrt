@@ -1,0 +1,143 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: irqchip: lantiq: use native MMIO accessors in the ICU and EIU drivers
+
+The ICU and EIU registers are CPU-native. The ioread32be() accessor
+family only degenerates to a native access under CONFIG_SWAP_IO_SPACE,
+which this platform unselects: without it every mask, ack and enable
+write lands byte-swapped, so interrupts fire on the wrong lines and
+are never acked. On the BT Home Hub 5A this presents as an interrupt
+storm and an RCU stall on CPU0 shortly after the rootfs mounts.
+
+Use the __raw accessors, which are native under both configurations.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/irqchip/irq-lantiq-icu.c
++++ b/drivers/irqchip/irq-lantiq-icu.c
+@@ -57,13 +57,13 @@
+ 	struct ltq_icu_priv *priv = irq_data_get_irq_chip_data(d);
+ 	u32 temp;
+ 
+-	temp = ioread32be(priv->base[vpe] + LTQ_ICU_IER);
++	temp = __raw_readl(priv->base[vpe] + LTQ_ICU_IER);
+ 	if (masked)
+ 		temp &= ~LTQ_ICU_HWIRQ_TO_BITMASK(d->hwirq);
+ 	else
+ 		temp |= LTQ_ICU_HWIRQ_TO_BITMASK(d->hwirq);
+ 
+-	iowrite32be(temp, priv->base[vpe] + LTQ_ICU_IER);
++	__raw_writel(temp, priv->base[vpe] + LTQ_ICU_IER);
+ }
+ 
+ static void ltq_icu_irq_ack(struct irq_data *d)
+@@ -74,7 +74,7 @@
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+ 	for_each_present_cpu(vpe) {
+-		iowrite32be(LTQ_ICU_HWIRQ_TO_BITMASK(d->hwirq),
++		__raw_writel(LTQ_ICU_HWIRQ_TO_BITMASK(d->hwirq),
+ 			    priv->base[vpe] + LTQ_ICU_ISR);
+ 	}
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+@@ -146,9 +146,9 @@
+ 				cpu_online_mask);
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+-	temp = ioread32be(priv->base[vpe] + LTQ_ICU_IRSR);
++	temp = __raw_readl(priv->base[vpe] + LTQ_ICU_IRSR);
+ 	temp |= LTQ_ICU_HWIRQ_TO_BITMASK(d->hwirq);
+-	iowrite32be(temp, priv->base[vpe] + LTQ_ICU_ISR);
++	__raw_writel(temp, priv->base[vpe] + LTQ_ICU_ISR);
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 
+ 	return irq_chip_retrigger_hierarchy(d);
+@@ -173,7 +173,7 @@
+ 
+ 	chained_irq_enter(chip, desc);
+ 
+-	iosr = ioread32be(priv->base[vpe] + LTQ_ICU_IOSR);
++	iosr = __raw_readl(priv->base[vpe] + LTQ_ICU_IOSR);
+ 	if (iosr) {
+ 		/*
+ 		 * silicon bug causes only the msb set to 1 to be valid, all
+@@ -247,13 +247,13 @@
+ 			priv[im].im = im;
+ 
+ 			/* make sure all irqs are turned off by default */
+-			iowrite32be(0, priv[im].base[vpe] + LTQ_ICU_IER);
++			__raw_writel(0, priv[im].base[vpe] + LTQ_ICU_IER);
+ 
+ 			/* clear all possibly pending interrupts */
+-			iowrite32be(~0, priv[im].base[vpe] + LTQ_ICU_ISR);
++			__raw_writel(~0, priv[im].base[vpe] + LTQ_ICU_ISR);
+ 
+ 			/* clear resend */
+-			iowrite32be(0, priv[im].base[vpe] + LTQ_ICU_IRSR);
++			__raw_writel(0, priv[im].base[vpe] + LTQ_ICU_IRSR);
+ 		}
+ 	}
+ 
+--- a/drivers/irqchip/irq-lantiq-xway-eiu.c
++++ b/drivers/irqchip/irq-lantiq-xway-eiu.c
+@@ -45,12 +45,12 @@
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+ 
+-	val = ioread32be(priv->base + LTQ_EIU_EXIN_INEN);
++	val = __raw_readl(priv->base + LTQ_EIU_EXIN_INEN);
+ 	if (masked)
+ 		val &= ~BIT(hwirq);
+ 	else
+ 		val |= BIT(hwirq);
+-	iowrite32be(val, priv->base + LTQ_EIU_EXIN_INEN);
++	__raw_writel(val, priv->base + LTQ_EIU_EXIN_INEN);
+ 
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+ }
+@@ -59,7 +59,7 @@
+ {
+ 	struct lantiq_xway_eiu_priv *priv = irq_data_get_irq_chip_data(d);
+ 
+-	iowrite32be(BIT(d->hwirq), priv->base + LTQ_EIU_EXIN_INC);
++	__raw_writel(BIT(d->hwirq), priv->base + LTQ_EIU_EXIN_INC);
+ 	irq_chip_ack_parent(d);
+ }
+ 
+@@ -86,9 +86,9 @@
+ 	u32 val;
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+-	val = ioread32be(priv->base + LTQ_EIU_EXIN_INIC);
++	val = __raw_readl(priv->base + LTQ_EIU_EXIN_INIC);
+ 	val |= BIT(d->hwirq);
+-	iowrite32be(val, priv->base + LTQ_EIU_EXIN_INIC);
++	__raw_writel(val, priv->base + LTQ_EIU_EXIN_INIC);
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 
+ 	return irq_chip_retrigger_hierarchy(d);
+@@ -143,10 +143,10 @@
+ 
+ 	raw_spin_lock_irqsave(&priv->lock, flags);
+ 
+-	val = ioread32be(priv->base + LTQ_EIU_EXIN_C);
++	val = __raw_readl(priv->base + LTQ_EIU_EXIN_C);
+ 	val &= ~(LTQ_EIU_EXIN_C_MASK << LTQ_EIU_EXIN_C_SHIFT(d->hwirq));
+ 	val |= cfg << LTQ_EIU_EXIN_C_SHIFT(d->hwirq);
+-	iowrite32be(val, priv->base + LTQ_EIU_EXIN_C);
++	__raw_writel(val, priv->base + LTQ_EIU_EXIN_C);
+ 
+ 	raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 
+@@ -255,10 +255,10 @@
+ 	}
+ 
+ 	/* Clear all pending interrupts */
+-	iowrite32be(BIT(priv->num_irqs) - 1, priv->base + LTQ_EIU_EXIN_INC);
++	__raw_writel(BIT(priv->num_irqs) - 1, priv->base + LTQ_EIU_EXIN_INC);
+ 
+ 	/* Disable all interrupts */
+-	iowrite32be(0, priv->base + LTQ_EIU_EXIN_INEN);
++	__raw_writel(0, priv->base + LTQ_EIU_EXIN_INEN);
+ 
+ 	eiu_domain = irq_domain_create_hierarchy(parent_domain, 0,
+ 						 priv->num_irqs,

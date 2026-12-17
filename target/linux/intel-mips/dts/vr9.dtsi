@@ -125,7 +125,6 @@
 			lantiq,rcu = <&rcu0>;
 			lantiq,rcu-endian-offset = <0x4c>;
 			lantiq,rcu-big-endian-mask = <0x91>; /* PDI, BE_PCIE_S, BE_PCIE_M */
-			big-endian;
 			resets = <&reset0 12 24>, <&reset0 22 22>;
 			reset-names = "phy", "pcie";
 			#phy-cells = <1>;
@@ -137,7 +136,6 @@
 			compatible = "lantiq,xrx200-rcu", "simple-mfd", "syscon";
 			reg = <0x203000 0x100>;
 			ranges = <0x0 0x203000 0x100>;
-			big-endian;
 
 			reset0: reset-controller@10 {
 				compatible = "lantiq,xrx200-reset";
@@ -552,7 +550,6 @@
 			      <0xe100900 0x100>;
 			reg-names = "dbi", "config", "app";
 
-			big-endian;
 
 			ranges = <0x2000000 0 0x1c000000 0xc000000 0 0x1000000>;
 
