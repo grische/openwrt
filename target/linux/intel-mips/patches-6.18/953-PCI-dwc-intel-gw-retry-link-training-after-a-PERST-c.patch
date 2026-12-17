@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Date: Thu, 17 Dec 2026 15:41:24 +0000
+Subject: PCI: dwc: intel-gw: retry link training after a PERST# cycle
+
+On a cold boot of the BT Home Hub 5A (VR9) the first training attempt
+reliably gets stuck in Polling.Compliance and dw_pcie_wait_for_link()
+times out, so the whole host bridge probe fails with -EIO and the
+ath10k device never appears. A warm reboot trains instantly, as does a
+manual unbind/bind of the bridge, which runs exactly this setup path
+again.
+
+Cycle PERST# and re-enable LTSSM for up to two extra attempts when the
+link fails to come up. The deassert path already sleeps for the reset
+interval, so the retry gets the same PERST# timing as the first
+attempt.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 26f7761cc85d..ff0c93fda988 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -500,7 +500,7 @@ static void intel_pcie_turn_off(struct intel_pcie *pcie)
+ 
+ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ {
+-	int ret;
++	int ret, i;
+ 	struct dw_pcie *pci = &pcie->pci;
+ 
+ 	/*
+@@ -541,10 +541,22 @@ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ 
+ 	dw_pcie_upconfig_setup(pci);
+ 
+-	intel_pcie_device_rst_deassert(pcie);
+-	intel_pcie_ltssm_enable(pcie);
++	/*
++	 * On the VR9 a cold boot can leave the first training attempt
++	 * stuck in Polling.Compliance. A PERST# cycle recovers it.
++	 */
++	for (i = 0; ; i++) {
++		intel_pcie_device_rst_deassert(pcie);
++		intel_pcie_ltssm_enable(pcie);
+ 
+-	ret = dw_pcie_wait_for_link(pci);
++		ret = dw_pcie_wait_for_link(pci);
++		if (!ret || i == 2)
++			break;
++
++		dev_info(pci->dev, "link training failed, cycling PERST#\n");
++		intel_pcie_ltssm_disable(pcie);
++		intel_pcie_device_rst_assert(pcie);
++	}
+ 	if (ret)
+ 		goto err;
+ 
