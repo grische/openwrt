@@ -1,0 +1,57 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: [PATCH] net: dsa: lantiq_gswip: access the GSWIP 2.x registers natively
+
+The three regmaps of the GSWIP 2.x driver were created with
+REGMAP_ENDIAN_NATIVE, which on a big-endian CPU selects the
+byte-swapping ioread32be/iowrite32be accessors. Those only degenerate
+to native accesses on a kernel with SWAP_IO_SPACE; this target does
+not select it, so every switch register came back byte-reversed and
+the probe failed with "unknown GSWIP version: 0x21000000" (a swapped
+2.1).
+
+The xRX500 driver already spells its endianness out. Do the same
+here: REGMAP_ENDIAN_LITTLE, which resolves to plain readl/writel and
+hence native accesses on this kernel.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.c
+@@ -311,12 +311,18 @@
+ 	return err;
+ }
+ 
++/*
++ * The GSWIP 2.x registers are accessed in CPU byte order, with readl()
++ * and writel() not performing any swap (no SWAP_IO_SPACE). On a
++ * big-endian CPU REGMAP_ENDIAN_NATIVE selects the swapping accessors,
++ * so the endianness must be given explicitly.
++ */
+ static const struct regmap_config sw_regmap_config = {
+ 	.name = "switch",
+ 	.reg_bits = 32,
+ 	.val_bits = 32,
+ 	.reg_shift = REGMAP_UPSHIFT(2),
+-	.val_format_endian = REGMAP_ENDIAN_NATIVE,
++	.val_format_endian = REGMAP_ENDIAN_LITTLE,
+ 	.max_register = GSWIP_SDMA_PCTRLp(6),
+ };
+ 
+@@ -325,7 +331,7 @@
+ 	.reg_bits = 32,
+ 	.val_bits = 32,
+ 	.reg_shift = REGMAP_UPSHIFT(2),
+-	.val_format_endian = REGMAP_ENDIAN_NATIVE,
++	.val_format_endian = REGMAP_ENDIAN_LITTLE,
+ 	.max_register = GSWIP_MDIO_PHYp(0),
+ };
+ 
+@@ -334,7 +340,7 @@
+ 	.reg_bits = 32,
+ 	.val_bits = 32,
+ 	.reg_shift = REGMAP_UPSHIFT(2),
+-	.val_format_endian = REGMAP_ENDIAN_NATIVE,
++	.val_format_endian = REGMAP_ENDIAN_LITTLE,
+ 	.max_register = GSWIP_MII_CFGp(6),
+ };
+ 
