@@ -55,3 +55,16 @@ define Device/bt_homehub-v5a
   SUPPORTED_DEVICES += BTHOMEHUBV5A
 endef
 TARGET_DEVICES += bt_homehub-v5a
+
+define Device/draytek_vigor2862
+  $(Device/dsa-migration)
+  $(Device/NAND)
+  DEVICE_VENDOR := DrayTek
+  DEVICE_MODEL := Vigor 2862
+  SOC := xrx330
+  KERNEL_SIZE := 4096k
+  IMAGE_SIZE := 27392k
+  UBINIZE_OPTS := -E 5
+  DEVICE_PACKAGES := kmod-usb-dwc2 kmod-usb-ledtrig-usbport
+endef
+TARGET_DEVICES += draytek_vigor2862

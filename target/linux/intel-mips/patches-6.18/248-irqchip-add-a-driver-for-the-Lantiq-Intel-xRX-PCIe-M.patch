@@ -20,9 +20,11 @@ xRX500), derived from Martin Blumenstingl's irq-lantiq-msi-pic.c.
 
 The PIC compares message data in the byte order the AHB delivers it,
 so its endian register must mirror the inbound byte-swapper in front
-of the port it serves: always-on on xRX200/xRX300, per-port on xRX500
-(the "intel,inbound-swap" property, found through the port node whose
-msi-parent references this PIC).
+of the port it serves: always-on on xRX200, per-port on xRX300 and
+xRX500 (the "intel,inbound-swap" property, found through the port
+node whose msi-parent references this PIC). The xRX300 keying is from
+the DrayTek Vigor 2862 (GRX390), where the working configuration runs
+the inbound swapper off and the PIC decodes little-endian.
 
 Root ports themselves are kept on INTx by an early fixup: if portdrv
 enables MSI on a root port, the DWC core terminates inbound writes
@@ -431,7 +433,7 @@ index 00000000000..c7efc7576c5
 +	/*
 +	 * The PIC compares the message data in the byte order the AHB
 +	 * delivers it, which depends on the inbound byte-swapper in
-+	 * front of the port this PIC serves. On xRX200/xRX300 that
++	 * front of the port this PIC serves. On xRX200 that
 +	 * swapper is always on. On xRX500 the root complex driver
 +	 * enables it when the port's node has "intel,inbound-swap" and
 +	 * the CPU is big-endian; apply the same condition to the same
@@ -489,7 +491,7 @@ index 00000000000..c7efc7576c5
 +static const struct of_device_id xrx500_msi_pic_of_match[] = {
 +	{ .compatible = "intel,xrx500-msi-pic", .data = &xrx500_msi_pic_data },
 +	{ .compatible = "lantiq,xrx200-msi-pic", .data = &xrx200_msi_pic_data },
-+	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx200_msi_pic_data },
++	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx500_msi_pic_data },
 +	{ /* sentinel */ }
 +};
 +MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
