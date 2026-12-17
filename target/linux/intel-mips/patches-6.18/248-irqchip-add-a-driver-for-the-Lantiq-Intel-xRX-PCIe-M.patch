@@ -49,8 +49,8 @@ native on xRX200, byte-swapped elsewhere.
 ---
  drivers/irqchip/Kconfig                    |  10 +
  drivers/irqchip/Makefile                   |   1 +
- drivers/irqchip/irq-intel-xrx500-msi-pic.c | 419 +++++++++++++++++++++
- 3 files changed, 430 insertions(+)
+ drivers/irqchip/irq-intel-xrx500-msi-pic.c | 438 +++++++++++++++++++++
+ 3 files changed, 449 insertions(+)
  create mode 100644 drivers/irqchip/irq-intel-xrx500-msi-pic.c
 
 diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
@@ -88,10 +88,10 @@ index 3cc0318df80..a16be202049 100644
  obj-$(CONFIG_LS1X_IRQ)			+= irq-ls1x.o
 diff --git a/drivers/irqchip/irq-intel-xrx500-msi-pic.c b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
 new file mode 100644
-index 00000000000..c7efc7576c5
+index 00000000000..11111111111
 --- /dev/null
 +++ b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,438 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel xRX500 (GRX350/GRX550) PCIe MSI Programmable Interrupt Controller.
@@ -117,6 +117,7 @@ index 00000000000..c7efc7576c5
 +#include <linux/clk.h>
 +#include <linux/irq.h>
 +#include <linux/irqchip.h>
++#include <linux/irqchip/irq-msi-lib.h>
 +#include <linux/irqdomain.h>
 +#include <linux/module.h>
 +#include <linux/msi.h>
@@ -154,7 +155,6 @@ index 00000000000..c7efc7576c5
 +	void __iomem		*pic_base;
 +	phys_addr_t		msi_addr;
 +	struct irq_domain	*middle_domain;
-+	struct irq_domain	*msi_domain;
 +	struct mutex		lock;
 +	int			nr_lines;
 +	bool			native_regs;
@@ -206,32 +206,23 @@ index 00000000000..c7efc7576c5
 +	xrx500_msi_pic_write_entry(priv, data->hwirq, tmp);
 +}
 +
-+/* Top (PCI/MSI) irq chip */
-+
-+static void xrx500_msi_pic_msi_mask(struct irq_data *data)
-+{
-+	pci_msi_mask_irq(data);
-+	irq_chip_mask_parent(data);
-+}
-+
-+static void xrx500_msi_pic_msi_unmask(struct irq_data *data)
-+{
-+	pci_msi_unmask_irq(data);
-+	irq_chip_unmask_parent(data);
-+}
-+
-+static struct irq_chip xrx500_msi_pic_msi_chip = {
-+	.name			= "MSI-PIC",
-+	.irq_ack		= irq_chip_ack_parent,
-+	.irq_mask		= xrx500_msi_pic_msi_mask,
-+	.irq_unmask		= xrx500_msi_pic_msi_unmask,
-+	.irq_set_affinity	= irq_chip_set_affinity_parent,
-+};
-+
-+static struct msi_domain_info xrx500_msi_pic_domain_info = {
-+	.flags	= MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
-+		  MSI_FLAG_PCI_MSIX | MSI_FLAG_MULTI_PCI_MSI,
-+	.chip	= &xrx500_msi_pic_msi_chip,
++/*
++ * The per-device MSI domains (msi-lib) sit directly on the PIC
++ * domain; there is no global PCI/MSI domain. Endpoint drivers which
++ * interpose their own translation domain, such as the VRX320 EP
++ * driver, stack on the PIC domain the same way.
++ */
++static const struct msi_parent_ops xrx500_msi_pic_parent_ops = {
++	.supported_flags	= MSI_GENERIC_FLAGS_MASK | MSI_FLAG_PCI_MSIX |
++				  MSI_FLAG_MULTI_PCI_MSI,
++	.required_flags		= MSI_FLAG_USE_DEF_DOM_OPS |
++				  MSI_FLAG_USE_DEF_CHIP_OPS |
++				  MSI_FLAG_PCI_MSI_MASK_PARENT,
++	.chip_flags		= MSI_CHIP_FLAG_SET_ACK,
++	.bus_select_token	= DOMAIN_BUS_NEXUS,
++	.bus_select_mask	= MATCH_PCI_MSI,
++	.prefix			= "MSI-PIC-",
++	.init_dev_msi_info	= msi_lib_init_dev_msi_info,
 +};
 +
 +/* Middle (PIC table entry) irq chip */
@@ -360,6 +351,7 @@ index 00000000000..c7efc7576c5
 +}
 +
 +static const struct irq_domain_ops xrx500_msi_pic_middle_ops = {
++	.select	= msi_lib_irq_domain_select,
 +	.alloc	= xrx500_msi_pic_middle_alloc,
 +	.free	= xrx500_msi_pic_middle_free,
 +};
@@ -495,14 +487,9 @@ index 00000000000..c7efc7576c5
 +
 +	priv->middle_domain->parent = parent_domain;
 +
-+	priv->msi_domain = pci_msi_create_irq_domain(fwnode,
-+						     &xrx500_msi_pic_domain_info,
-+						     priv->middle_domain);
-+	if (!priv->msi_domain) {
-+		irq_domain_remove(priv->middle_domain);
-+		return dev_err_probe(dev, -ENOMEM,
-+				     "failed to create the MSI domain\n");
-+	}
++	irq_domain_update_bus_token(priv->middle_domain, DOMAIN_BUS_NEXUS);
++	priv->middle_domain->flags |= IRQ_DOMAIN_FLAG_MSI_PARENT;
++	priv->middle_domain->msi_parent_ops = &xrx500_msi_pic_parent_ops;
 +
 +	platform_set_drvdata(pdev, priv);
 +	xrx500_msi_pic_present = true;
