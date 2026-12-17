@@ -40,6 +40,12 @@ on the flat ICU. This hierarchical driver is itself untested on
 hardware so far, as are multi-MSI and the xRX500.
 
 Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+On the xRX200 (VR9) the PIC registers are attached to the bus in CPU
+byte order (this tree runs the RCU AHB slave byte-swappers disabled),
+so the byte-swapped accessors used on xRX300/xRX500 corrupt the table
+entries there. The register accessors are keyed off the match data:
+native on xRX200, byte-swapped elsewhere.
+
 ---
  drivers/irqchip/Kconfig                    |  10 +
  drivers/irqchip/Makefile                   |   1 +
@@ -85,7 +91,7 @@ new file mode 100644
 index 00000000000..c7efc7576c5
 --- /dev/null
 +++ b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,452 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel xRX500 (GRX350/GRX550) PCIe MSI Programmable Interrupt Controller.
@@ -140,6 +146,7 @@ index 00000000000..c7efc7576c5
 +
 +struct xrx500_msi_pic_match_data {
 +	bool always_inbound_swap;
++	bool native_regs;
 +};
 +
 +struct xrx500_msi_pic {
@@ -150,13 +157,38 @@ index 00000000000..c7efc7576c5
 +	struct irq_domain	*msi_domain;
 +	struct mutex		lock;
 +	int			nr_lines;
++	bool			native_regs;
 +	DECLARE_BITMAP(used, XRX500_MSI_PIC_NUM_LINES);
 +};
++
++/*
++ * The PIC registers on xRX500 are attached through a byte-swapping
++ * bus bridge and take the byte-swapped accessors. On xRX200 and
++ * xRX300 the registers are attached in CPU byte order and a swapped
++ * store corrupts the entry, so they take native accessors.
++ */
++static u32 xrx500_msi_pic_read_reg(struct xrx500_msi_pic *priv,
++				   unsigned int offset)
++{
++	if (priv->native_regs)
++		return __raw_readl(priv->pic_base + offset);
++
++	return ioread32be(priv->pic_base + offset);
++}
++
++static void xrx500_msi_pic_write_reg(struct xrx500_msi_pic *priv,
++				     unsigned int offset, u32 val)
++{
++	if (priv->native_regs)
++		__raw_writel(val, priv->pic_base + offset);
++	else
++		iowrite32be(val, priv->pic_base + offset);
++}
 +
 +static void xrx500_msi_pic_write_entry(struct xrx500_msi_pic *priv,
 +				       unsigned int hwirq, u32 val)
 +{
-+	iowrite32be(val, priv->pic_base + XRX500_MSI_PIC_TABLE(hwirq));
++	xrx500_msi_pic_write_reg(priv, XRX500_MSI_PIC_TABLE(hwirq), val);
 +}
 +
 +static void xrx500_msi_pic_set_enabled(struct irq_data *data, bool enable)
@@ -164,7 +196,7 @@ index 00000000000..c7efc7576c5
 +	struct xrx500_msi_pic *priv = irq_data_get_irq_chip_data(data);
 +	u32 tmp;
 +
-+	tmp = ioread32be(priv->pic_base + XRX500_MSI_PIC_TABLE(data->hwirq));
++	tmp = xrx500_msi_pic_read_reg(priv, XRX500_MSI_PIC_TABLE(data->hwirq));
 +
 +	if (enable)
 +		tmp &= ~XRX500_MSI_PIC_TABLE_INT_DISABLE;
@@ -400,6 +432,7 @@ index 00000000000..c7efc7576c5
 +		return -ENOMEM;
 +
 +	priv->dev = dev;
++	priv->native_regs = match_data->native_regs;
 +	mutex_init(&priv->lock);
 +
 +	priv->nr_lines = of_irq_count(dev->of_node);
@@ -442,11 +475,11 @@ index 00000000000..c7efc7576c5
 +	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) &&
 +	    (match_data->always_inbound_swap ||
 +	     xrx500_msi_pic_port_inbound_swap(dev->of_node)))
-+		iowrite32be(XRX500_MSI_PIC_ENDIAN_BIG,
-+			    priv->pic_base + XRX500_MSI_PIC_ENDIAN);
++		xrx500_msi_pic_write_reg(priv, XRX500_MSI_PIC_ENDIAN,
++					 XRX500_MSI_PIC_ENDIAN_BIG);
 +	else
-+		iowrite32be(XRX500_MSI_PIC_ENDIAN_LITTLE,
-+			    priv->pic_base + XRX500_MSI_PIC_ENDIAN);
++		xrx500_msi_pic_write_reg(priv, XRX500_MSI_PIC_ENDIAN,
++					 XRX500_MSI_PIC_ENDIAN_LITTLE);
 +
 +	for (i = 0; i < XRX500_MSI_PIC_TABLE_SZ; i++)
 +		xrx500_msi_pic_write_entry(priv, i,
@@ -486,12 +519,17 @@ index 00000000000..c7efc7576c5
 +
 +static const struct xrx500_msi_pic_match_data xrx200_msi_pic_data = {
 +	.always_inbound_swap	= true,
++	.native_regs		= true,
++};
++
++static const struct xrx500_msi_pic_match_data xrx300_msi_pic_data = {
++	.native_regs		= true,
 +};
 +
 +static const struct of_device_id xrx500_msi_pic_of_match[] = {
 +	{ .compatible = "intel,xrx500-msi-pic", .data = &xrx500_msi_pic_data },
 +	{ .compatible = "lantiq,xrx200-msi-pic", .data = &xrx200_msi_pic_data },
-+	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx500_msi_pic_data },
++	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx300_msi_pic_data },
 +	{ /* sentinel */ }
 +};
 +MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
@@ -505,6 +543,3 @@ index 00000000000..c7efc7576c5
 +	},
 +};
 +builtin_platform_driver(xrx500_msi_pic_driver);
--- 
-2.56.1
-
