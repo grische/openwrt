@@ -124,8 +124,12 @@
 			reg = <0x106800 0x100>;
 			lantiq,rcu = <&rcu0>;
 			lantiq,rcu-endian-offset = <0x4c>;
-			lantiq,rcu-big-endian-mask = <0x91>; /* PDI, BE_PCIE_S, BE_PCIE_M */
-			/* applies the mask above; the driver uses raw accessors */
+			lantiq,rcu-big-endian-mask = <0x80>; /* PDI only */
+			/*
+			 * Applies the mask above; the driver uses raw
+			 * accessors. The AHB master/slave swap bits (0x01,
+			 * 0x10) are owned by the root complex node below.
+			 */
 			big-endian;
 			resets = <&reset0 12 24>, <&reset0 22 22>;
 			reset-names = "phy", "pcie";
@@ -567,6 +571,18 @@
 					<0 0 0 4 &icu0 147>;
 
 			msi-parent = <&msi>;
+
+			/*
+			 * AHB_ENDIAN (RCU 0x4c): the master (inbound DMA)
+			 * swapper at bit 0 stays on, the slave (CPU access
+			 * to the outbound window) swapper at bit 4 stays
+			 * off, so native MMIO accessors read little-endian
+			 * PCI data unswapped.
+			 */
+			intel,syscon = <&rcu0 0x4c>;
+			intel,inbound-shift = <0>;
+			intel,inbound-swap = <1>;
+			intel,outbound-shift = <4>;
 
 			phys = <&pcie0_phy LANTIQ_PCIE_PHY_MODE_36MHZ>;
 			phy-names = "pcie";
