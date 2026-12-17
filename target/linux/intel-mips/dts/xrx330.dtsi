@@ -113,6 +113,8 @@
 			lantiq,rcu = <&rcu0>;
 			lantiq,rcu-endian-offset = <0x4c>;
 			lantiq,rcu-big-endian-mask = <0x80>; /* PDI only; S and M belong to the RC */
+			/* applies the mask above; the driver uses raw accessors */
+			big-endian;
 			resets = <&reset0 12 24>, <&reset0 22 22>;
 			reset-names = "phy", "pcie";
 			#phy-cells = <1>;
