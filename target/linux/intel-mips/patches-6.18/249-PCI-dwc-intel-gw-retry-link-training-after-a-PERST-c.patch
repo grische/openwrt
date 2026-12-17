@@ -1,0 +1,55 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: PCI: dwc: intel-gw: retry link training after a PERST# cycle
+
+On a cold boot of the BT Home Hub 5A (VR9) the first training attempt
+reliably gets stuck in Polling.Compliance and dw_pcie_wait_for_link()
+times out, so the whole host bridge probe fails with -EIO and the
+ath10k device never appears. A warm reboot trains instantly, as does a
+manual unbind/bind of the bridge, which runs exactly this setup path
+again.
+
+Cycle PERST# and re-enable LTSSM for up to two extra attempts when the
+link fails to come up. The deassert path already sleeps for the reset
+interval, so the retry gets the same PERST# timing as the first
+attempt.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -576,7 +576,7 @@
+ 
+ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ {
+-	int ret;
++	int ret, i;
+ 	struct dw_pcie *pci = &pcie->pci;
+ 
+ 	/*
+@@ -621,10 +621,22 @@
+ 
+ 	dw_pcie_upconfig_setup(pci);
+ 
+-	intel_pcie_device_rst_deassert(pcie);
+-	intel_pcie_ltssm_enable(pcie);
+-
+-	ret = dw_pcie_wait_for_link(pci);
++	/*
++	 * On the VR9 a cold boot can leave the first training attempt
++	 * stuck in Polling.Compliance. A PERST# cycle recovers it.
++	 */
++	for (i = 0; ; i++) {
++		intel_pcie_device_rst_deassert(pcie);
++		intel_pcie_ltssm_enable(pcie);
++
++		ret = dw_pcie_wait_for_link(pci);
++		if (!ret || i == 2)
++			break;
++
++		dev_info(pci->dev, "link training failed, cycling PERST#\n");
++		intel_pcie_ltssm_disable(pcie);
++		intel_pcie_device_rst_assert(pcie);
++	}
+ 	if (ret)
+ 		goto err;
+ 
