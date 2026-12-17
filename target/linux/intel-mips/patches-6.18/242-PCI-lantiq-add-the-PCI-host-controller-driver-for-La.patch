@@ -12,8 +12,8 @@ Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
 ---
  drivers/pci/controller/Kconfig      |   7 +
  drivers/pci/controller/Makefile     |   1 +
- drivers/pci/controller/pci-lantiq.c | 390 ++++++++++++++++++++++++++++
- 3 files changed, 398 insertions(+)
+ drivers/pci/controller/pci-lantiq.c | 408 ++++++++++++++++++++++++++++
+ 3 files changed, 416 insertions(+)
  create mode 100644 drivers/pci/controller/pci-lantiq.c
 
 diff --git a/drivers/pci/controller/Kconfig b/drivers/pci/controller/Kconfig
@@ -26,7 +26,7 @@ index 0452151a7bc..51d32564782 100644
  
 +config PCI_LANTIQ
 +	tristate "Lantiq XWAY PCI host controller"
-+	depends on OF && HAS_IOMEM
++	depends on LANTIQ && OF && HAS_IOMEM
 +	help
 +	  Say Y here if you want support for the PCI host controller found
 +	  on Lantiq XWAY SoCs.
@@ -51,7 +51,7 @@ new file mode 100644
 index 00000000000..14cd9033fda
 --- /dev/null
 +++ b/drivers/pci/controller/pci-lantiq.c
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,408 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Lantiq XWAY PCI host controller driver.
@@ -73,6 +73,8 @@ index 00000000000..14cd9033fda
 +#include <linux/platform_device.h>
 +#include <linux/property.h>
 +#include <linux/reset.h>
++
++#include <lantiq_soc.h>
 +
 +#include "../pci.h"
 +
@@ -193,35 +195,51 @@ index 00000000000..14cd9033fda
 +	if (PCI_SLOT(devfn) == LTQ_PCI_SLOT_SOC)
 +		return NULL;
 +
++	/* The 32 KiB config space window covers device numbers 0-15 only. */
++	if (PCI_SLOT(devfn) > 15)
++		return NULL;
++
 +	return lantiq_pci_map_bus_internal(bus, devfn, where);
 +}
 +
 +static int lantiq_pci_read_config(struct pci_bus *bus, unsigned int devfn,
 +			       int where, int size, u32 *val)
 +{
++	unsigned long flags;
 +	int ret;
 +
++	/*
++	 * Config space accesses share the external bus with the EBU
++	 * (NAND, external GPIO latches). An access that collides with
++	 * EBU traffic raises a bus error, so serialise them under the
++	 * same lock the EBU users take.
++	 */
++	spin_lock_irqsave(&ebu_lock, flags);
++
 +	ret = pci_generic_config_read32(bus, devfn, where, size, val);
-+	if (ret)
-+		return ret;
++	if (ret == PCIBIOS_SUCCESSFUL)
++		lantiq_pci_clear_master_abort(bus);
 +
-+	lantiq_pci_clear_master_abort(bus);
++	spin_unlock_irqrestore(&ebu_lock, flags);
 +
-+	return PCIBIOS_SUCCESSFUL;
++	return ret;
 +}
 +
 +static int lantiq_pci_write_config(struct pci_bus *bus, unsigned int devfn,
 +				int where, int size, u32 val)
 +{
++	unsigned long flags;
 +	int ret;
 +
++	spin_lock_irqsave(&ebu_lock, flags);
++
 +	ret = pci_generic_config_write32(bus, devfn, where, size, val);
-+	if (ret)
-+		return ret;
++	if (ret == PCIBIOS_SUCCESSFUL)
++		lantiq_pci_clear_master_abort(bus);
 +
-+	lantiq_pci_clear_master_abort(bus);
++	spin_unlock_irqrestore(&ebu_lock, flags);
 +
-+	return PCIBIOS_SUCCESSFUL;
++	return ret;
 +}
 +
 +static struct pci_ops lantiq_pci_ops = {
