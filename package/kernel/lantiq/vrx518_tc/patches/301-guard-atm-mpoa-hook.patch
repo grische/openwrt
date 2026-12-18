@@ -1,0 +1,56 @@
+From: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+Date: Tue, 2 Dec 2026 09:00:00 +0100
+Subject: [PATCH] vrx518_tc: guard atm_hook_mpoa_setup behind CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT
+
+The out-of-tree atm_hook_mpoa_setup kernel symbol is only exported when
+the target applies the ipq40xx ATM MPOA kernel patch and enables
+CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT. Targets such as intel-mips/xrx500
+build stock net/atm/atm.ko without that hook.
+
+Guard the extern declaration, mpoa_setup() helper, and assignment with
+IS_ENABLED(CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT) so vrx518_tc.ko builds
+and loads cleanly with full VDSL2/PTM support against stock kernels.
+
+Signed-off-by: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+---
+--- a/dcdp/atm_tc.c
++++ b/dcdp/atm_tc.c
+@@ -2775,6 +2775,7 @@
+ 
+ }
+ 
++#if IS_ENABLED(CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT)
+ static void mpoa_setup(struct atm_vcc *vcc, int mpoa_type,
+ 			int f_llc, struct net_device *dev)
+ {
+@@ -2815,6 +2816,7 @@
+ 	spin_unlock_bh(&priv->atm_lock);
+ 	return;
+ }
++#endif
+ 
+ static void setup_oam_htu_entry(struct atm_priv *priv)
+ {
+@@ -3423,7 +3425,9 @@
+ 	qsb_global_set(priv);
+ 	setup_oam_htu_entry(priv);
+ 
++#if IS_ENABLED(CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT)
+ 	atm_hook_mpoa_setup = mpoa_setup;
++#endif
+ 	atm_cb_setup(priv, 1);
+ 
+ 	return 0;
+--- a/dcdp/inc/atm_tc.h
++++ b/dcdp/inc/atm_tc.h
+@@ -481,8 +481,10 @@
+ 	struct work_struct oam_work;
+ };
+ 
++#if IS_ENABLED(CONFIG_ATM_MPOA_INTEL_DSL_PHY_SUPPORT)
+ extern void (*atm_hook_mpoa_setup)(struct atm_vcc *, int,
+ 				int, struct net_device *);
++#endif
+ #if defined(CONFIG_LTQ_OAM) || defined(CONFIG_LTQ_OAM_MODULE)
+ extern void ifx_push_oam(unsigned char *);
+ #endif

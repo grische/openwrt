@@ -1,0 +1,124 @@
+From: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 21:45:00 +0100
+Subject: [PATCH] vrx518_ep: fix big-endian ACA HIF MMIO writes and EP count tracking
+
+On big-endian MIPS hosts such as Intel/Lantiq xRX500 (GRX550) where
+outbound PCIe byte swapping is disabled, memcpy_toio() streams struct
+aca_hif_params byte-by-byte rather than as 32-bit device register words,
+leaving the ACA firmware handshake fields byte-reversed in VRX518 SRAM.
+Replace memcpy_toio() in aca_hif_param_init_done() with an explicit
+32-bit wr32() loop followed by an rd32() flush.
+
+Also track active endpoints through g_dc_ep_info.dev_num under
+dc_ep_lock (with bounds checking and probe-error/remove unwind) instead
+of a monotonically incrementing static counter so the module can be
+unloaded and reloaded cleanly, and pass PCI_IRQ_MSI to
+pci_alloc_irq_vectors() since VRX518 requires four vectors.
+
+Signed-off-by: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+---
+--- a/ep.c
++++ b/ep.c
+@@ -467,7 +467,7 @@ static int dc_ep_msi_enable(struct pci_d
+ 		return -EIO;
+ 	}
+ 
+-	err = pci_alloc_irq_vectors(pdev, nvec, nvec, PCI_IRQ_MSI | PCI_IRQ_INTX);
++	err = pci_alloc_irq_vectors(pdev, nvec, nvec, PCI_IRQ_MSI);
+ 	if (err < 0) {
+ 		dev_err(&pdev->dev,
+ 			"%s: Failed to enable MSI interrupts error code: %d\n",
+@@ -563,7 +563,6 @@ static int dc_ep_probe(struct pci_dev *p
+ 	void __iomem *mem;
+ 	size_t memsize;
+ 	int msi_mode;
+-	static int cards_found;
+ #ifndef CONFIG_OF
+ 	struct pcie_ep_adapter *adapter;
+ #endif
+@@ -624,14 +623,20 @@ static int dc_ep_probe(struct pci_dev *p
+ 	nvec = DC_EP_DEFAULT_MSI_VECTOR;
+ 	msi_mode = DC_EP_4_MSI_MODE;
+ 
+-	current_ep = cards_found++;
++	spin_lock(&dc_ep_lock);
++	if (g_dc_ep_info.dev_num >= DC_EP_MAX_NUM) {
++		spin_unlock(&dc_ep_lock);
++		dev_err(&pdev->dev, "exceeded max VRX518 EP count (%d)\n",
++			DC_EP_MAX_NUM);
++		ret = -ENOSPC;
++		goto err_iomap;
++	}
++	current_ep = g_dc_ep_info.dev_num++;
+ 	priv = &g_dc_ep_info.pcie_ep[current_ep];
+ 	memset(priv, 0, sizeof(*priv));
+ 	pci_set_drvdata(pdev, priv);
+ 
+ 	/* Collect basic info for further operations */
+-	spin_lock(&dc_ep_lock);
+-	g_dc_ep_info.dev_num = cards_found;
+ 	atomic_set(&priv->refcnt, 0);
+ 	priv->pdev = pdev;
+ 	priv->device_id = pdev->device;
+@@ -646,8 +651,13 @@ static int dc_ep_probe(struct pci_dev *p
+ 	spin_unlock(&dc_ep_lock);
+ 
+ 	ret = dc_ep_msi_enable(pdev, nvec);
+-	if (ret)
++	if (ret) {
++		spin_lock(&dc_ep_lock);
++		if (g_dc_ep_info.dev_num > 0)
++			g_dc_ep_info.dev_num--;
++		spin_unlock(&dc_ep_lock);
+ 		goto err_iomap;
++	}
+ 
+ 	spin_lock(&dc_ep_lock);
+ 	priv->irq_base = pci_irq_vector(pdev, 0);
+@@ -667,7 +677,7 @@ static int dc_ep_probe(struct pci_dev *p
+ 		goto err_msi;
+ 	}
+ #endif
+-	dc_ep_info_xchange(pdev, cards_found);
++	dc_ep_info_xchange(pdev, g_dc_ep_info.dev_num);
+ 	/* Disable output clock to save power */
+ 	dc_ep_clkod_disable(priv);
+ 	dc_aca_info_init(priv);
+@@ -715,6 +725,12 @@ static void dc_ep_remove(struct pci_dev
+ 	wmb();
+ 	pci_clear_master(pdev);
+ 	pci_disable_device(pdev);
++
++	spin_lock(&dc_ep_lock);
++	if (g_dc_ep_info.dev_num > 0 &&
++	    priv->ep_idx == (u32)(g_dc_ep_info.dev_num - 1))
++		g_dc_ep_info.dev_num--;
++	spin_unlock(&dc_ep_lock);
+ }
+ 
+ static const struct pci_device_id dc_ep_id_table[] = {
+--- a/aca.c
++++ b/aca.c
+@@ -747,15 +747,19 @@ static int aca_hif_param_init(struct dc_
+ static void aca_hif_param_init_done(struct dc_ep_priv *priv)
+ {
+ 	u32 addr;
++	const u32 *src;
++	size_t i;
+ 	struct aca_hif_params *hif_params = to_hif_params(priv);
+ 	struct aca_fw_param *fw_param = to_aca_fw_param(priv);
+ 
+-	/* wr32(ACA_HIF_PARAM_ADDR, ACA_HIF_LOC_POS);*/
+-	/* addr = rd32(ACA_HIF_LOC_POS);*/
++	BUILD_BUG_ON(sizeof(*hif_params) % sizeof(u32));
+ 
+ 	addr = fw_param->init_addr;
+ 	dev_dbg(priv->dev, "init_addr: %x\n", addr);
+-	memcpy_toio(priv->mem + addr, hif_params, sizeof(*hif_params));
++	src = (const u32 *)hif_params;
++	for (i = 0; i < sizeof(*hif_params) / sizeof(u32); i++)
++		wr32(src[i], addr + i * sizeof(u32));
++	rd32(addr);
+ 	kfree(hif_params);
+ 	dev_dbg(priv->dev, "%s\n", __func__);
+ }

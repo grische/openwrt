@@ -196,6 +196,9 @@ avm,fritz7590ax-v2)
 	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
 		ucidef_set_network_device_mac wan "$macdsl"
 		ucidef_set_interface_macaddr "wan" "$macdsl"
+		if [ "$(board_name)" = "avm,fritz7590" ]; then
+			ucidef_set_network_device_mac dsl0 "$macdsl"
+		fi
 		;;
 	esac
 	;;
@@ -235,6 +238,19 @@ avm,fritz7580|avm,fritz7583-vdsl|avm,fritz7590)
 	#
 	ucidef_add_wlan 18900000.pcie/pci0000:00/0000:00:00.0/0000:01:00.0
 	ucidef_add_wlan 18400000.pcie/pci0001:00/0001:00:00.0/0001:01:00.0
+	;;
+esac
+
+#
+# The 7590's VRX518 xDSL modem on RC2. Populate the default ATM bridge and
+# VDSL2/Annex-J modem sections (matching fritzbox-7530 on ipq40xx) while
+# keeping the dedicated Ethernet WAN port as the out-of-the-box wan interface
+# since the proprietary VR11 xDSL firmware blob is user-supplied.
+#
+case "$(board_name)" in
+avm,fritz7590)
+	ucidef_add_atm_bridge "1" "32" "llc" "bridged" "dsl"
+	ucidef_add_vdsl_modem "j" "b" ""
 	;;
 esac
 

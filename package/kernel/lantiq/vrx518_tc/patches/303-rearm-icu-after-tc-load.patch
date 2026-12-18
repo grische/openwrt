@@ -1,0 +1,42 @@
+From: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+Date: Tue, 2 Dec 2026 09:10:00 +0100
+Subject: [PATCH] vrx518_tc: arm/quiesce NAPI and ACA ICU via plat_disable_us() for PTM and ATM
+
+On cold boot or DSL resync, netifd may open dsl0 while ptm_tc_load() is
+still initializing rings and ACA, and ACA initialization leaves
+ACA_HOSTIF_RX/TX masked in the VRX518 ICU. Similarly, atm_tc_load()
+leaves ACA_HOSTIF_RX/TX masked if a previous PTM instance stopped or
+unloaded, and both ptm_tc_unload() and atm_tc_unload() previously tore
+down PPE/ACA/clocks before quiescing NAPI and ACA interrupts.
+
+Both ptm_tc.c and atm_tc.c already invoke tc_ops.disable_us(0) right
+after aca_init()/umt_start() completes, and tc_ops.disable_us(1) at the
+start of unload before PPE/ACA/clock teardown. Implement plat_disable_us()
+under priv->state_lock to transition tc_ready and atomically start/stop
+NAPI, tasklets, and VRX518 ACA RX/TX ICU masks for both PTM and ATM.
+
+Signed-off-by: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+---
+--- a/dcdp/platform/sw_plat.c
++++ b/dcdp/platform/sw_plat.c
+@@ -1405,7 +1405,19 @@
+ 
+ static void plat_disable_us(int en)
+ {
+-	return;
++	struct plat_priv *priv = g_plat_priv;
++
++	mutex_lock(&priv->state_lock);
++	if (en) {
++		/* TC unloading: quiesce NAPI/tasklets/ICU before PPE/ACA teardown */
++		WRITE_ONCE(priv->tc_ready, false);
++		plat_datapath_stop_locked(priv, true);
++	} else {
++		/* TC load complete (rings + PPE + UMT + ACA ready): arm datapath */
++		WRITE_ONCE(priv->tc_ready, true);
++		plat_datapath_start_locked(priv);
++	}
++	mutex_unlock(&priv->state_lock);
+ }
+ 
+ static int plat_get_mib(struct net_device *pdev,

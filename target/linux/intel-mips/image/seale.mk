@@ -339,7 +339,7 @@ define Device/avm_fritz7590
 	xrx500-phy11g-firmware \
 	pciutils kmod-ath10k ath10k-firmware-qca9984 wpad-basic-mbedtls \
 	kmod-usb-storage kmod-usb-storage-uas kmod-fs-vfat kmod-fs-ext4 block-mount usbutils \
-	kmod-leds-lgm-sso
+	kmod-leds-lgm-sso ltq-vdsl-vr11-app
 endef
 
 # AVM FRITZ!Box 7580 (HW225 / GRX550). Same silicon and same flash part as the

@@ -33,7 +33,7 @@ define KernelPackage/ltq-vdsl-vr11-mei
   TITLE:=mei driver for vdsl
   SECTION:=sys
   SUBMENU:=Network Devices
-  DEPENDS:=@TARGET_ipq40xx +kmod-ltq-ifxos +kmod-vrx518_tc
+  DEPENDS:=@(TARGET_ipq40xx||TARGET_intel_mips_xrx500) +kmod-ltq-ifxos +kmod-vrx518_tc
   FILES:=$(PKG_BUILD_DIR)/src/drv_mei_cpe.ko
   AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
 endef
@@ -47,7 +47,7 @@ define Package/ltq-vdsl-vr11-mei-test
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Lantiq mei driver test tool
-  DEPENDS:=@TARGET_ipq40xx +kmod-ltq-vdsl-vr11-mei
+  DEPENDS:=@(TARGET_ipq40xx||TARGET_intel_mips_xrx500) +kmod-ltq-vdsl-vr11-mei
 endef
 
 define Package/ltq-vdsl-vr11-mei-test/description

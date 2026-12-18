@@ -1,0 +1,513 @@
+From: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+Date: Tue, 2 Dec 2026 09:05:00 +0100
+Subject: [PATCH] vrx518_tc: fix NAPI/ICU lifecycle deadlock on dsl0 down and TC resync
+
+Fix multiple NAPI, IRQ, ring, and TX buffer lifecycle bugs in sw_plat.c and
+ptm_tc.c:
+
+1. D-state hang / rtnl_lock wedge on `ip link set dsl0 down`:
+   During ptm_tc_load(), register_netdev(dsl0) runs before ptm_ring_init()
+   registers napi_rx/napi_tx with sw_plat. If netifd opens dsl0 in that
+   window, ptm_open()->plat_net_open() saw NULL napi pointers and never
+   called napi_enable(). A later `ip link set dsl0 down` (ptm_stop()->
+   plat_net_stop()) then called napi_disable() on a never-enabled
+   napi_struct whose NAPI_STATE_SCHED bit was still set by netif_napi_add(),
+   causing napi_disable() to sleep forever in D-state while holding
+   rtnl_lock. Additionally, plat_net_stop() called napi_disable() before
+   masking VRX518 ACA interrupts and without mutual exclusion against
+   plat_open()/plat_close().
+
+   Serialize all net_opened / tc_ready / napi_enabled state transitions
+   under a dedicated priv->state_lock mutex (strict lock ordering:
+   rtnl_lock -> state_lock -> synchronize_irq / napi_disable). Mask
+   ACA_HOSTIF_RX/TX and synchronize_irq() before calling napi_disable()
+   strictly once per enable, then re-mask ICU after NAPI stops.
+
+2. DSL LOS / TC resync (ptm_tc_unload -> ptm_tc_load) ring desync, TX
+   buffer UAF, and teardown races:
+   - Keep ACA interrupts masked at plat_dp_init() until a TC is ready and
+     mask stray IRQs in aca_{rx,tx}_irq_handler() when !tc_ready so
+     tasklets are never scheduled against uninitialized rings/netdev.
+   - Reconcile txlist/txout across TC unload/reload via
+     plat_txlist_reconcile() (reclaiming unconsumed TXOUT descriptors,
+     clearing slots already freed by {ptm,atm}_free_mem() to prevent
+     use-after-free or double-free, and replenishing missing slots on
+     reload), then reset host ring indices (idx = 0), zero coherent
+     descriptor rings, and call netdev_reset_queue() in plat_open().
+   - In ptm_tc_unload(), stop carrier and drain in-flight TX via
+     netif_tx_disable() before hardware teardown, pass &ptm_tc->napi_{tx,rx}
+     instead of the loop variable priv to dev_unreg(), and wake TX queues
+     on ptm_tc_load() resync when dsl0 is already up.
+   - In plat_send(), drop skbs safely when !tc_ready and add a wmb()
+     before setting desc->own = 1 in txin_action().
+   - In ptm_exit(), call unregister_netdev() before netif_napi_del().
+
+Signed-off-by: clockwork-dev <44710349+clockwork-dev@users.noreply.github.com>
+---
+--- a/dcdp/platform/sw_plat.c
++++ b/dcdp/platform/sw_plat.c
+@@ -36,6 +36,7 @@
+ #include <linux/printk.h>
+ #include <linux/etherdevice.h>
+ #include <linux/workqueue.h>
++#include <linux/mutex.h>
+ #include "../inc/dsl_tc.h"
+ 
+ #include "../inc/platform.h"
+@@ -212,6 +213,10 @@
+ 	struct net_device *netdev;
+ 	struct napi_struct *napi_tx;
+ 	struct napi_struct *napi_rx;
++	struct mutex state_lock;
++	bool net_opened;
++	bool tc_ready;
++	bool napi_enabled;
+ 	u64 napi_tx_stats[NAPI_POLL_WEIGHT+1];
+ 	u64 napi_rx_stats[NAPI_POLL_WEIGHT+1];
+ 	DECLARE_HASHTABLE(mem_map, 8);
+@@ -419,6 +424,8 @@
+ 	desc += txin->idx;
+ 
+ 	txlist_item = &txlist->data[txin->idx];
++	if (unlikely(!txlist_item->buf))
++		goto err1;
+ 
+ 	skb = txin_skb_prepare(skb);
+ 	if (!skb)
+@@ -453,6 +460,7 @@
+ 	desc->sop = 1;
+ 	desc->eop = 1;
+ 	desc->c = 0;
++	wmb();
+ 	desc->own = 1;
+ 
+ 	dev_consume_skb_any(skb);
+@@ -697,6 +705,11 @@
+ 	struct aca_ring *txin = &priv->soc_rings.txin;
+ 	int res;
+ 
++	if (unlikely(!READ_ONCE(priv->tc_ready))) {
++		dev_kfree_skb_any(skb);
++		return -1;
++	}
++
+ 	res = txin_action(priv->tc_priv, txin, skb, qid, type);
+ 
+ 	return res;
+@@ -835,25 +848,159 @@
+ 	dma_free_coherent(pdev, ring->dsize * ring->dnum, ring->dbase_mem, ring->dbase_phymem);
+ }
+ 
+-static irqreturn_t aca_rx_irq_handler(int irq, void *dev_id)
++static void plat_icu_mask_all(struct plat_priv *priv)
+ {
+-	struct dc_ep_dev *ep_dev = dev_id;
++	struct tc_priv *tcpriv = priv->tc_priv;
++	int i;
+ 
+-	if (g_plat_priv->napi_rx) {
++	for (i = 0; i < EP_MAX_NUM && i < tcpriv->ep_num; i++) {
++		tcpriv->ep_dev[i].hw_ops->icu_mask(&tcpriv->ep_dev[i], ACA_HOSTIF_TX);
++		tcpriv->ep_dev[i].hw_ops->icu_mask(&tcpriv->ep_dev[i], ACA_HOSTIF_RX);
++	}
++}
+ 
+-		if (napi_schedule_prep(g_plat_priv->napi_rx)) {
+-			ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_RX);
+-			__napi_schedule(g_plat_priv->napi_rx);
+-		}
++static void plat_icu_enable_all(struct plat_priv *priv)
++{
++	struct tc_priv *tcpriv = priv->tc_priv;
++	int i;
++
++	for (i = 0; i < EP_MAX_NUM && i < tcpriv->ep_num; i++) {
++		tcpriv->ep_dev[i].hw_ops->icu_en(&tcpriv->ep_dev[i], ACA_HOSTIF_RX);
++		tcpriv->ep_dev[i].hw_ops->icu_en(&tcpriv->ep_dev[i], ACA_HOSTIF_TX);
++	}
++}
+ 
++static void plat_irq_sync_all(struct plat_priv *priv)
++{
++	struct tc_priv *tcpriv = priv->tc_priv;
++	int i;
++
++	for (i = 0; i < EP_MAX_NUM && i < tcpriv->ep_num; i++) {
++		synchronize_irq(tcpriv->ep_dev[i].aca_rx_irq);
++		synchronize_irq(tcpriv->ep_dev[i].aca_tx_irq);
++	}
++}
++
++static void plat_datapath_start_locked(struct plat_priv *priv)
++{
++	struct napi_struct *napi_rx = priv->napi_rx;
++	struct napi_struct *napi_tx = priv->napi_tx;
++
++	if (!priv->tc_ready)
++		return;
++
++	if (napi_rx && napi_tx) {
++		if (!priv->net_opened)
++			return;
++		if (!priv->napi_enabled) {
++			napi_enable(napi_rx);
++			napi_enable(napi_tx);
++			priv->napi_enabled = true;
++		}
++		plat_icu_enable_all(priv);
+ 	} else {
++		plat_icu_enable_all(priv);
++	}
++}
++
++static void plat_datapath_stop_locked(struct plat_priv *priv, bool kill_tasklets)
++{
++	plat_icu_mask_all(priv);
++	plat_irq_sync_all(priv);
++
++	if (priv->napi_enabled) {
++		if (priv->napi_tx)
++			napi_disable(priv->napi_tx);
++		if (priv->napi_rx)
++			napi_disable(priv->napi_rx);
++		priv->napi_enabled = false;
++	}
++
++	if (kill_tasklets) {
++		tasklet_kill(&txout_task);
++		tasklet_kill(&rxout_task);
++	}
+ 
++	/* Re-mask in case an in-flight poll/tasklet re-enabled ICU before stopping */
++	plat_icu_mask_all(priv);
++	plat_irq_sync_all(priv);
++}
++
++static void plat_ring_reset(struct aca_ring *ring)
++{
++	if (ring->dnum && ring->dbase_mem)
++		memset(ring->dbase_mem, 0, ring->dsize * ring->dnum);
++	ring->idx = 0;
++}
++
++static void plat_txlist_reconcile(struct plat_priv *priv, bool realloc_missing)
++{
++	struct aca_ring *txin = &priv->soc_rings.txin;
++	struct aca_ring *txout = &priv->soc_rings.txout;
++	struct tx_list *txlist = &priv->soc_rings.txlist;
++	struct tx_list_item *item;
++	u32 *desc;
++	int i;
++
++	if (!txlist->data)
++		return;
++
++	/* Reclaim any completed TXOUT buffers back into txlist before zeroing rings */
++	if (txout->dnum && txout->dbase_mem) {
++		for (i = 0; i < txout->dnum && txout->idx != txin->idx; i++) {
++			desc = (u32 *)txout->dbase_mem + txout->idx;
++			if (!*desc)
++				break;
++			if (plat_mem_entry(*desc)) {
++				item = &txlist->data[txout->idx];
++				item->buf = plat_mem_virt(*desc);
++				item->phyaddr = *desc;
++			}
++			*desc = 0;
++			ring_idx_inc(txout);
++		}
++	}
++
++	/*
++	 * Clear slots whose buffers were freed from PPE QoSQ/OUTQ during TC unload
++	 * so txlist_free() cannot double-free, and replenish them on TC reload.
++	 */
++	for (i = 0; i < txlist->dnum; i++) {
++		item = &txlist->data[i];
++		if (item->buf && !plat_mem_entry(item->phyaddr)) {
++			item->buf = NULL;
++			item->phyaddr = 0;
++		}
++		if (realloc_missing && !item->buf) {
++			item->buf = plat_mem_alloc(DMA_PACKET_SZ, US_DIR,
++						   &item->phyaddr);
++			if (!item->buf)
++				tc_err(priv->tc_priv, MSG_INIT,
++				       "Failed to replenish TX buffer slot %d\n", i);
++		}
++	}
++}
++
++static irqreturn_t aca_rx_irq_handler(int irq, void *dev_id)
++{
++	struct dc_ep_dev *ep_dev = dev_id;
++	struct napi_struct *napi_rx = READ_ONCE(g_plat_priv->napi_rx);
++
++	if (!READ_ONCE(g_plat_priv->tc_ready)) {
++		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_RX);
++		return IRQ_HANDLED;
++	}
++
++	if (napi_rx) {
++		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_RX);
++		if (napi_schedule_prep(napi_rx))
++			__napi_schedule(napi_rx);
++	} else {
+ 		/* Disable IRQ in IMCU */
+ 		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_RX);
+ 
+ 		/* Start tasklet */
+ 		tasklet_schedule(&rxout_task);
+-
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -862,22 +1009,23 @@
+ static irqreturn_t aca_tx_irq_handler(int irq, void *dev_id)
+ {
+ 	struct dc_ep_dev *ep_dev = dev_id;
++	struct napi_struct *napi_tx = READ_ONCE(g_plat_priv->napi_tx);
+ 
+-	if (g_plat_priv->napi_tx) {
+-
+-		if (napi_schedule_prep(g_plat_priv->napi_tx)) {
+-			ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_TX);
+-			__napi_schedule(g_plat_priv->napi_tx);
+-		}
++	if (!READ_ONCE(g_plat_priv->tc_ready)) {
++		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_TX);
++		return IRQ_HANDLED;
++	}
+ 
++	if (napi_tx) {
++		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_TX);
++		if (napi_schedule_prep(napi_tx))
++			__napi_schedule(napi_tx);
+ 	} else {
+-
+ 		/* Disable IRQ in IMCU */
+ 		ep_dev->hw_ops->icu_mask(ep_dev, ACA_HOSTIF_TX);
+ 
+ 		/* Start tasklet */
+ 		tasklet_schedule(&txout_task);
+-
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -886,37 +1034,21 @@
+ static void plat_net_open(void)
+ {
+ 	struct plat_priv *priv = g_plat_priv;
+-	struct tc_priv *tcpriv = plat_to_tcpriv();
+-	struct aca_ring *rxout = &priv->soc_rings.rxout;
+-	struct aca_ring *txout = &priv->soc_rings.txout;
+-	struct dc_ep_dev *ep_dev_rx = &tcpriv->ep_dev[rxout->ep_dev_idx];
+-	struct dc_ep_dev *ep_dev_tx = &tcpriv->ep_dev[txout->ep_dev_idx];
+ 
+-	if (priv->napi_rx)
+-		napi_enable(priv->napi_rx);
+-	ep_dev_rx->hw_ops->icu_en(ep_dev_rx, ACA_HOSTIF_RX);
+-
+-	if (priv->napi_tx)
+-		napi_enable(priv->napi_tx);
+-	ep_dev_tx->hw_ops->icu_en(ep_dev_tx, ACA_HOSTIF_TX);
++	mutex_lock(&priv->state_lock);
++	priv->net_opened = true;
++	plat_datapath_start_locked(priv);
++	mutex_unlock(&priv->state_lock);
+ }
+ 
+ static void plat_net_stop(void)
+ {
+ 	struct plat_priv *priv = g_plat_priv;
+-	struct tc_priv *tcpriv = plat_to_tcpriv();
+-	struct aca_ring *rxout = &priv->soc_rings.rxout;
+-	struct aca_ring *txout = &priv->soc_rings.txout;
+-	struct dc_ep_dev *ep_dev_rx = &tcpriv->ep_dev[rxout->ep_dev_idx];
+-	struct dc_ep_dev *ep_dev_tx = &tcpriv->ep_dev[txout->ep_dev_idx];
+ 
+-	if (priv->napi_tx)
+-		napi_disable(priv->napi_tx);
+-	ep_dev_tx->hw_ops->icu_mask(ep_dev_tx, ACA_HOSTIF_TX);
+-
+-	if (priv->napi_rx)
+-		napi_disable(priv->napi_rx);
+-	ep_dev_rx->hw_ops->icu_mask(ep_dev_rx, ACA_HOSTIF_RX);
++	mutex_lock(&priv->state_lock);
++	priv->net_opened = false;
++	plat_datapath_stop_locked(priv, false);
++	mutex_unlock(&priv->state_lock);
+ }
+ 
+ static void plat_irq_init(struct tc_priv *priv, const char *dev_name)
+@@ -978,7 +1110,6 @@
+ 	struct aca_ring_grp *soc_rings;
+ 	struct aca_ring *ring;
+ 	u32 dnum;
+-	int i;
+ 	int ret = 0;
+ 
+ 	tcpriv = priv->tc_priv;
+@@ -1018,14 +1149,8 @@
+ 	if (ret < 0)
+ 		goto err1;
+ 
+-	for (i = 0; i < EP_MAX_NUM && i < tcpriv->ep_num; i++) {
+-
+- 		/* Enable RX interrupt */
+- 		tcpriv->ep_dev[i].hw_ops->icu_en(&tcpriv->ep_dev[i], ACA_HOSTIF_RX);
+-
+- 		/* Enable TX interrupt */
+- 		tcpriv->ep_dev[i].hw_ops->icu_en(&tcpriv->ep_dev[i], ACA_HOSTIF_TX);
+- 	}
++	/* Keep ACA interrupts masked until a TC finishes ACA/UMT initialization */
++	plat_icu_mask_all(priv);
+ 
+ 	return 0;
+ 
+@@ -1155,24 +1280,36 @@
+ 		struct napi_struct *napi_tx, struct napi_struct *napi_rx,
+ 		int id, int flag)
+ {
+-	struct tc_priv *priv = g_plat_priv->tc_priv;
+-	int i;
++	struct plat_priv *ppriv = g_plat_priv;
++	struct tc_priv *priv = ppriv->tc_priv;
++	bool first_ep;
++
++	mutex_lock(&ppriv->state_lock);
++
++	first_ep = !ppriv->netdev && !ppriv->napi_rx && !ppriv->napi_tx;
++	if (!g_proc_entry)
++		g_proc_entry = proc_create("swplat", 0600, priv->proc_dir, &proc_operations);
++
++	/* Quiesce any active datapath before rebinding rings/NAPI */
++	WRITE_ONCE(ppriv->tc_ready, false);
++	plat_datapath_stop_locked(ppriv, true);
++
++	if (first_ep) {
++		plat_txlist_reconcile(ppriv, true);
++		plat_ring_reset(&ppriv->soc_rings.txin);
++		plat_ring_reset(&ppriv->soc_rings.txout);
++		plat_ring_reset(&ppriv->soc_rings.rxin);
++		plat_ring_reset(&ppriv->soc_rings.rxout);
++		wmb();
++		if (pdev)
++			netdev_reset_queue(pdev);
++	}
++
++	WRITE_ONCE(ppriv->netdev, pdev);
++	WRITE_ONCE(ppriv->napi_tx, napi_tx);
++	WRITE_ONCE(ppriv->napi_rx, napi_rx);
+ 
+-	g_proc_entry = proc_create("swplat", 0600, priv->proc_dir, &proc_operations);
+-
+-	for (i = 0; i < EP_MAX_NUM && i < priv->ep_num; i++) {
+-		disable_irq(priv->ep_dev[i].aca_rx_irq);
+-		disable_irq(priv->ep_dev[i].aca_tx_irq);
+-	}
+-
+-	g_plat_priv->netdev = pdev;
+-	g_plat_priv->napi_tx = napi_tx;
+-	g_plat_priv->napi_rx = napi_rx;
+-
+-	for (i = 0; i < EP_MAX_NUM && i < priv->ep_num; i++) {
+-		enable_irq(priv->ep_dev[i].aca_rx_irq);
+-		enable_irq(priv->ep_dev[i].aca_tx_irq);
+-	}
++	mutex_unlock(&ppriv->state_lock);
+ 
+ 	return 0;
+ }
+@@ -1181,24 +1318,24 @@
+ 		struct napi_struct *napi_tx, struct napi_struct *napi_rx,
+ 		int flag)
+ {
+-	struct tc_priv *priv = g_plat_priv->tc_priv;
+-	int i;
++	struct plat_priv *ppriv = g_plat_priv;
+ 
+-	for (i = 0; i < EP_MAX_NUM && i < priv->ep_num; i++) {
+-		disable_irq(priv->ep_dev[i].aca_rx_irq);
+-		disable_irq(priv->ep_dev[i].aca_tx_irq);
+-	}
++	mutex_lock(&ppriv->state_lock);
+ 
+-	g_plat_priv->netdev = NULL;
+-	g_plat_priv->napi_tx = NULL;
+-	g_plat_priv->napi_rx = NULL;
++	WRITE_ONCE(ppriv->tc_ready, false);
++	plat_datapath_stop_locked(ppriv, true);
++	plat_txlist_reconcile(ppriv, false);
+ 
+-	for (i = 0; i < EP_MAX_NUM && i < priv->ep_num; i++) {
+-		enable_irq(priv->ep_dev[i].aca_rx_irq);
+-		enable_irq(priv->ep_dev[i].aca_tx_irq);
++	WRITE_ONCE(ppriv->netdev, NULL);
++	WRITE_ONCE(ppriv->napi_tx, NULL);
++	WRITE_ONCE(ppriv->napi_rx, NULL);
++
++	if (g_proc_entry) {
++		proc_remove(g_proc_entry);
++		g_proc_entry = NULL;
+ 	}
+ 
+-	proc_remove(g_proc_entry);
++	mutex_unlock(&ppriv->state_lock);
+ 
+ 	return;
+ }
+@@ -1478,6 +1615,7 @@
+ 
+ 	priv = (struct plat_priv *)tc_plat_priv(tc_priv);
+ 	priv->tc_priv = tc_priv;
++	mutex_init(&priv->state_lock);
+ 	g_plat_priv = priv;
+ 
+ 	ret = plat_dp_init(priv, drv_name);
+--- a/dcdp/ptm_tc.c
++++ b/dcdp/ptm_tc.c
+@@ -2727,6 +2727,8 @@
+ 
+ 	if (priv->tc_priv->tc_ops.disable_us != NULL)
+ 		priv->tc_priv->tc_ops.disable_us(0);
++	if (netif_running(ptm_tc->dev))
++		netif_tx_wake_all_queues(ptm_tc->dev);
+ 
+ #ifdef CONFIG_SOC_TYPE_XWAY
+ 	/* Init DMA channel, however not enable yet */
+@@ -2967,7 +2969,11 @@
+ 	struct ptm_ep_priv *priv;
+ 	int i;
+ 
+-	/* Disable US traffic */
++	/* Stop carrier and drain in-flight TX before tearing down ACA/PPE */
++	netif_carrier_off(ptm_tc->dev);
++	netif_tx_disable(ptm_tc->dev);
++
++	/* Disable US traffic and quiesce NAPI/ICU */
+ 	if (ptm_tc->tc_priv->tc_ops.disable_us != NULL)
+ 		ptm_tc->tc_priv->tc_ops.disable_us(1);
+ #ifdef CONFIG_SOC_TYPE_XWAY
+@@ -3008,7 +3014,7 @@
+ 	if (ptm_tc->tc_priv->tc_ops.dev_unreg != NULL)
+ 		ptm_tc->tc_priv->tc_ops.dev_unreg(ptm_tc->dev,
+ 			ptm_tc->dev->name,
+-			&priv->ptm_tc->napi_tx, &priv->ptm_tc->napi_rx,
++			&ptm_tc->napi_tx, &ptm_tc->napi_rx,
+ 			0);
+ 
+ 	/* remove PTM callback function */
+@@ -3028,10 +3034,11 @@
+ 	if (!priv)
+ 		return;
+ 
++	unregister_netdev(priv->dev);
++
+ 	netif_napi_del(&priv->napi_tx);
+ 	netif_napi_del(&priv->napi_rx);
+ 
+-	unregister_netdev(priv->dev);
+ 	free_netdev(priv->dev);
+ 
+ 	g_ptm_priv = NULL;

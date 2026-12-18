@@ -21,7 +21,7 @@ define Package/$(PKG_NAME)
   SECTION:=firmware
   CATEGORY:=Firmware
   TITLE:=VRX518 PPE firmware
-  DEPENDS:=@TARGET_ipq40xx
+  DEPENDS:=@(TARGET_ipq40xx||TARGET_intel_mips_xrx500)
 endef
 
 define Package/$(PKG_NAME)/description
