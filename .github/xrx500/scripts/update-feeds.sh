@@ -72,12 +72,12 @@ snapshot_rev() {
 			# The commit has to be on the default branch of the mirror.
 			# That confirms that the name matched the repository the
 			# snapshot used.
-			if ! git -C "$tmp/$name" merge-base --is-ancestor "$rev" HEAD 2>/dev/null; then
+			if ! git --git-dir="$tmp/$name" merge-base --is-ancestor "$rev" HEAD 2>/dev/null; then
 				echo "The commit $rev of the feed $name is not on the default branch of $url." >&2
 				exit 1
 			fi
 		else
-			rev=$(git -C "$tmp/$name" rev-list -1 --before="$when" HEAD)
+			rev=$(git --git-dir="$tmp/$name" rev-list -1 --before="$when" HEAD)
 		fi
 		echo "src-git $name $url^$rev"
 	done
