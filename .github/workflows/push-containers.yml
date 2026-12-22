@@ -12,6 +12,9 @@ on:
       - master
       # Built by xrx500.yml instead.
       - intel-mips-xrx500-ci
+      - intel-mips-xrx500-ci-next
+      - test/intel-mips-xrx500-ci
+      - test/intel-mips-xrx500-ci-next
 
 permissions:
   contents: read
