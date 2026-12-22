@@ -455,9 +455,10 @@ build and the comment, and writes what it would do into the run directory.
 
 ### Promotion
 
-`promote-check.sh` only promotes a build that passes all of these checks.
-The promotion workflow takes its scripts from the currently promoted CI
-branch of the branch pair, not from the unpromoted candidate.
+The promotion workflow takes `promote-check.sh` from the currently promoted
+CI branch of the branch pair, not from the unpromoted candidate. The checks
+listed here describe the script on this branch. The currently promoted CI
+branch can still contain an older version.
 
 - It is a dispatched run of `xrx500.yml` on `intel-mips-xrx500-ci-next`, and
   its head commit is the one a successful update recorded in
