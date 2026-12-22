@@ -15,7 +15,13 @@ include $(INCLUDE_DIR)/image.mk
 # matched nothing while DTS_DIR was the parent directory and DEVICE_DTS was a
 # bare name, which is exactly the sort of dependency that fails by not
 # rebuilding.
+ifeq ($(SUBTARGET),xrx500)
 DTS_DIR := $(DTS_DIR)/intel-mips
+else
+# The xRX200 board DTS files live in the target dts/ directory, exactly as
+# they do in target/linux/lantiq.
+DTS_DIR := ../dts
+endif
 
 # AVM urlader's DTB-table scanner needs a lookup table at the kernel
 # entry address. inject_avm_preamble.py finds embedded FDTs in the
@@ -173,6 +179,7 @@ endef
 # have to reproduce the VID-header and data offsets the kernel derives from
 # the *probed* chip (mtd->writesize and mtd->subpage_sft), because
 # validate_ec_hdr() compares them and rejects a mismatch.
+ifeq ($(SUBTARGET),xrx500)
 define Device/NAND
   FILESYSTEMS += ubifs
   IMAGES := sysupgrade.bin eva-kernel.bin eva-filesystem.bin
@@ -186,5 +193,22 @@ endef
 # covers both and there is nothing per-board to select at this level.
 DEFAULT_SOC := xrx500
 include seale.mk
+include netgear.mk
+endif
+
+ifeq ($(SUBTARGET),xrx200)
+UBIFS_OPTS := -m 2048 -e 126KiB -c 4096
+
+define Device/NAND
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  SUBPAGESIZE := 512
+  FILESYSTEMS += ubifs
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+
+DEFAULT_SOC := vr9
+include xrx200.mk
+endif
 
 $(eval $(call BuildImage))

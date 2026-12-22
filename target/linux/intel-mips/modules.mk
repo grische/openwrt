@@ -64,3 +64,26 @@ define KernelPackage/dsa-lantiq-gswip-xrx500/description
 endef
 
 $(eval $(call KernelPackage,dsa-lantiq-gswip-xrx500))
+
+define KernelPackage/dsa-lantiq-gswip
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=Lantiq GSWIP 2.x switch support
+  KCONFIG:= \
+	CONFIG_NET_DSA_LANTIQ_GSWIP \
+	CONFIG_NET_DSA_TAG_GSWIP
+  FILES:= \
+	$(LINUX_DIR)/drivers/net/dsa/lantiq/lantiq_gswip_common.ko \
+	$(LINUX_DIR)/drivers/net/dsa/lantiq/lantiq_gswip.ko \
+	$(LINUX_DIR)/net/dsa/tag_gswip.ko
+  DEPENDS:=@TARGET_intel_mips_xrx200
+  AUTOLOAD:=$(call AutoLoad,41,tag_gswip lantiq_gswip_common lantiq_gswip,1)
+endef
+
+define KernelPackage/dsa-lantiq-gswip/description
+  Distributed Switch Architecture driver for the GSWIP 2.x switch of
+  the Lantiq xRX200 family. The integrated Gigabit PHYs boot from
+  firmware in the root filesystem, so the module loads from
+  modules-boot.d before the network comes up.
+endef
+
+$(eval $(call KernelPackage,dsa-lantiq-gswip))

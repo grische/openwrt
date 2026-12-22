@@ -1,0 +1,105 @@
+--- a/arch/mips/boot/dts/intel-mips/xrx500.dtsi
++++ b/arch/mips/boot/dts/intel-mips/xrx500.dtsi
+@@ -530,6 +530,7 @@
+ 		clocks = <&cgu GCLK_PCIE0>;
+ 		phys = <&pcie_phy0>;
+ 		phy-names = "pcie";
++		msi-parent = <&pcie0_msi>;
+ 
+ 		intel,syscon = <&chiptop 0x4c>;
+ 		intel,inbound-shift = <5>;
+@@ -564,6 +565,7 @@
+ 		clocks = <&cgu GCLK_PCIE1>;
+ 		phys = <&pcie_phy1>;
+ 		phy-names = "pcie";
++		msi-parent = <&pcie1_msi>;
+ 
+ 		intel,syscon = <&chiptop 0x4c>;
+ 		intel,inbound-shift = <9>;
+@@ -598,6 +600,7 @@
+ 		clocks = <&cgu GCLK_PCIE2>;
+ 		phys = <&pcie_phy2>;
+ 		phy-names = "pcie";
++		msi-parent = <&pcie2_msi>;
+ 
+ 		intel,syscon = <&chiptop 0x4c>;
+ 		intel,inbound-shift = <13>;
+@@ -605,6 +608,78 @@
+ 		status = "disabled";
+ 	};
+ 
++	/*
++	 * One MSI PIC per root complex: a 16-entry match table on the AHB
++	 * window below, raising eight GIC lines. A matching MSI write is a
++	 * pulse; there is no status or ack register, hence edge triggers.
++	 */
++	pcie0_msi: msi-controller@18700000 {
++		compatible = "intel,xrx500-msi-pic";
++		reg = <0x18700000 0x100000>,
++		      <0x18600000 0x100000>;
++		reg-names = "pic", "msi";
++		msi-controller;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SHARED 128 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 129 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 130 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 131 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 132 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 133 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 134 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 135 IRQ_TYPE_EDGE_RISING>;
++		clocks = <&cgu GCLK_PCIE0>;
++		status = "disabled";
++	};
++
++	/*
++	 * One MSI PIC per root complex: a 16-entry match table on the AHB
++	 * window below, raising eight GIC lines. A matching MSI write is a
++	 * pulse; there is no status or ack register, hence edge triggers.
++	 */
++	pcie1_msi: msi-controller@18200000 {
++		compatible = "intel,xrx500-msi-pic";
++		reg = <0x18200000 0x100000>,
++		      <0x18100000 0x100000>;
++		reg-names = "pic", "msi";
++		msi-controller;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SHARED 37 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 38 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 39 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 40 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 41 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 42 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 43 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 44 IRQ_TYPE_EDGE_RISING>;
++		clocks = <&cgu GCLK_PCIE1>;
++		status = "disabled";
++	};
++
++	/*
++	 * One MSI PIC per root complex: a 16-entry match table on the AHB
++	 * window below, raising eight GIC lines. A matching MSI write is a
++	 * pulse; there is no status or ack register, hence edge triggers.
++	 */
++	pcie2_msi: msi-controller@18c00000 {
++		compatible = "intel,xrx500-msi-pic";
++		reg = <0x18c00000 0x100000>,
++		      <0x18b00000 0x100000>;
++		reg-names = "pic", "msi";
++		msi-controller;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SHARED 24 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 25 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 26 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 27 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 28 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 29 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 30 IRQ_TYPE_EDGE_RISING>,
++			     <GIC_SHARED 31 IRQ_TYPE_EDGE_RISING>;
++		clocks = <&cgu GCLK_PCIE2>;
++		status = "disabled";
++	};
++
+ 	/*
+ 	 * Two Synopsys DesignWare USB3 DRD controllers, described as plain
+ 	 * snps,dwc3 nodes. The PHY driver owns the chip-top AXI endianness

@@ -1,0 +1,41 @@
+MIPS: kexec: bounce the command line copy around hardened usercopy
+
+kexec_argv_buf is reserved in relocate_kernel.S and so lives in the
+kernel text section. With CONFIG_HARDENED_USERCOPY the direct
+copy_from_user() into it triggers usercopy_abort() ("Kernel memory
+overwrite attempt detected to kernel text") and panics the machine as
+soon as kexec_load() is called. Copy via a heap bounce buffer instead.
+
+--- a/arch/mips/kernel/machine_kexec.c
++++ b/arch/mips/kernel/machine_kexec.c
+@@ -8,6 +8,7 @@
+ #include <linux/mm.h>
+ #include <linux/delay.h>
+ #include <linux/libfdt.h>
++#include <linux/slab.h>
+ #include <linux/reboot.h>
+
+ #include <asm/bootinfo.h>
+@@ -47,6 +48,7 @@ static void machine_kexec_init_argv(str
+ {
+ 	void __user *buf = NULL;
+ 	size_t bufsz;
++	char *tmp;
+ 	size_t size;
+ 	int i;
+
+@@ -76,8 +78,13 @@ static void machine_kexec_init_argv(str
+ 		pr_warn("kexec command line truncated to %zd bytes\n", size);
+
+ 	/* Copy to kernel space */
+-	if (copy_from_user(kexec_argv_buf, buf, size))
++	tmp = memdup_user(buf, size);
++	if (IS_ERR(tmp)) {
+ 		pr_warn("kexec command line copy to kernel space failed\n");
++		return;
++	}
++	memcpy(kexec_argv_buf, tmp, size);
++	kfree(tmp);
+
+ 	kexec_argv_buf[size - 1] = 0;
+ }

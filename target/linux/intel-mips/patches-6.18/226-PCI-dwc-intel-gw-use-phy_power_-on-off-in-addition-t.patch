@@ -1,0 +1,60 @@
+From 512d9e7d10c69d82b75804c1a28f65287f5ae62a Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Sun, 3 Jan 2021 20:37:52 +0100
+Subject: [PATCH 23/39] PCI: dwc/intel-gw: use phy_power_{on,off} in addition
+ to phy_{init,exit}
+
+The Lantiq PCIe PHY is more advanced than the Intel one: instead of only
+a .init() and .exit() sequence the Lantiq PCIe PHY also has .power_on()
+and .power_off() hooks. Add calls to phy_power_{on,off} so the state of
+these more advanced PHYs is correct.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 81568e3289533b4f2eeffc377760687afb6d3a8b)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index d75cabb1f77..243b001c0f2 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -308,6 +308,10 @@ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ 	if (ret)
+ 		goto phy_err;
+ 
++	ret = phy_power_on(pcie->phy);
++	if (ret)
++		goto phy_power_on_err;
++
+ 	intel_pcie_ltssm_disable(pcie);
+ 	intel_pcie_link_setup(pcie);
+ 	intel_pcie_init_n_fts(pci);
+@@ -332,6 +336,8 @@ static int intel_pcie_host_setup(struct intel_pcie *pcie)
+ 	return 0;
+ 
+ err:
++	phy_power_off(pcie->phy);
++phy_power_on_err:
+ 	phy_exit(pcie->phy);
+ phy_err:
+ 	clk_disable_unprepare(pcie->core_clk);
+@@ -347,6 +353,7 @@ static void __intel_pcie_remove(struct intel_pcie *pcie)
+ 	intel_pcie_turn_off(pcie);
+ 	clk_disable_unprepare(pcie->core_clk);
+ 	intel_pcie_core_rst_assert(pcie);
++	phy_power_off(pcie->phy);
+ 	phy_exit(pcie->phy);
+ }
+ 
+@@ -369,6 +376,7 @@ static int intel_pcie_suspend_noirq(struct device *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	phy_power_off(pcie->phy);
+ 	phy_exit(pcie->phy);
+ 	clk_disable_unprepare(pcie->core_clk);
+ 	return ret;
+-- 
+2.56.1
+

@@ -1,0 +1,33 @@
+From f1d5aeb897d8d4a07e642c45938017c44bbe5c48 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Wed, 10 Jul 2019 21:10:16 +0200
+Subject: [PATCH 14/39] MIPS: dts: lantiq: danube: mark the ebu0 node as
+ interrupt-controller
+
+The EBU IP block provides one interrupt line for PCI_INTA. Mark the ebu0
+node as interrupt-controller and pass the parent interrupt from ICU so
+the PCI_INTA interrupt from EBU can be used.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 6f3d791d32a662f1944822020fe597d453abadc3)
+---
+ arch/mips/boot/dts/lantiq/danube.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/mips/boot/dts/lantiq/danube.dtsi b/arch/mips/boot/dts/lantiq/danube.dtsi
+index 650400bd572..89e2326c91f 100644
+--- a/arch/mips/boot/dts/lantiq/danube.dtsi
++++ b/arch/mips/boot/dts/lantiq/danube.dtsi
+@@ -92,6 +92,9 @@ dma0: dma@e104100 {
+ 		ebu0: ebu@e105300 {
+ 			compatible = "lantiq,ebu-xway";
+ 			reg = <0xe105300 0x100>;
++			interrupt-parent = <&icu0>;
++			lantiq,pci-inta = <30>;
++			#interrupt-cells = <2>;
+ 		};
+ 
+ 		pci0: pci@e105400 {
+-- 
+2.56.1
+

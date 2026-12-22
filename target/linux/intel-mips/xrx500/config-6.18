@@ -169,6 +169,7 @@ CONFIG_INTEL_XRX500_NET=y
 # MIPS does not export to modules.
 CONFIG_INTEL_XRX500_BM=y
 CONFIG_INTEL_XRX500_CBM_CONDUIT=y
+CONFIG_INTEL_XRX500_MSI_PIC=y
 
 # The two switch macros are driven as DSA switches. The core and the tagging
 # driver are built in, so a conduit that comes up before the root filesystem
@@ -571,3 +572,4 @@ CONFIG_WATCHDOG_PRETIMEOUT_DEFAULT_GOV_NOOP=y
 CONFIG_PSTORE=y
 CONFIG_PSTORE_RAM=y
 CONFIG_PSTORE_CONSOLE=y
+# CONFIG_PCI_LANTIQ is not set

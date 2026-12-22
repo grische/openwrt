@@ -1,0 +1,132 @@
+From 3b1910f6dfb1fee6af39fb0c7f842ef0ebb05048 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Sun, 3 Jan 2021 04:13:24 +0100
+Subject: [PATCH 26/39] PCI: dwc/intel-gw: Add the pci_ops for the Lantiq PCIe
+ IP variant
+
+The Lantiq IP variant requires custom pci_ops for both, reading/writing
+the controller's own config as well as for reading/writing the child
+devices config. The DWC IP revision this controller is based on does not
+have any iATU windows defined.
+
+The own config space can only be accessed at addresses which are 4-byte
+aligned. Additionally the values are coming back in little-endian
+byte-order, which we need to convert to big-endian byte-order to match
+the CPU's endianness. The second requirement makes it impossible to use
+pci_generic_config_{read,write}32 because it reads the values as
+little-endian and then operates on them on a big-endian system as if
+they were big-endian. Use dw_pcie_{read,write}_dbi as our
+.{read,write}_dbi implementations can handle this case already.
+
+Accessing the child devices config space requires using the "config" IO
+register space. Read and write access has to be 4-byte aligned again,
+but this time the values are coming back as big-endian already. Use
+pci_generic_config_{read,write}32 for accessing the child config space
+along with a custom .map_bus hook.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 7fe5aa3c182590960b83b12b1332a7ff6f087b96)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 72 +++++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 8cfcd56d9ea..b74894cc5cf 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -115,6 +115,69 @@ static const struct regmap_access_table lantiq_pcie_app_regmap_rd_table = {
+ 	.n_yes_ranges = ARRAY_SIZE(lantiq_pcie_app_regmap_rd_ranges),
+ };
+ 
++static int lantiq_pcie_own_config_read32(struct pci_bus *bus,
++					 unsigned int devfn, int where,
++					 int size, u32 *val)
++{
++	struct dw_pcie_rp *pp = bus->sysdata;
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++
++	if (PCI_SLOT(devfn) > 0)
++		return PCIBIOS_DEVICE_NOT_FOUND;
++
++	*val = dw_pcie_read_dbi(pci, where, size);
++
++	return PCIBIOS_SUCCESSFUL;
++}
++
++static int lantiq_pcie_own_config_write32(struct pci_bus *bus,
++					  unsigned int devfn, int where,
++					  int size, u32 val)
++{
++	struct dw_pcie_rp *pp = bus->sysdata;
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++
++	if (PCI_SLOT(devfn) > 0)
++		return PCIBIOS_DEVICE_NOT_FOUND;
++
++	dw_pcie_write_dbi(pci, where, size, val);
++
++	return PCIBIOS_SUCCESSFUL;
++}
++
++static struct pci_ops lantiq_pcie_own_pci_ops = {
++	.read = lantiq_pcie_own_config_read32,
++	.write = lantiq_pcie_own_config_write32,
++};
++
++static void __iomem *lantiq_pcie_child_config_map_bus(struct pci_bus *bus,
++						      unsigned int devfn,
++						      int where)
++{
++	struct dw_pcie_rp *pp = bus->sysdata;
++	u32 addr;
++
++	/*
++	 * According to the vendor kernel this implementation matches the
++	 * description from "PCI Express Base Specification v1.1" in
++	 * "Table 7-1" on page 341.
++	 * We are: type 1, only support 8 buses
++	 */
++	addr = (bus->number & 0x7) << 20;
++
++	addr |= PCI_SLOT(devfn) << 15;
++	addr |= PCI_FUNC(devfn) << 12;
++	addr |= where & 0xfff;
++
++	return pp->va_cfg0_base + addr;
++}
++
++static struct pci_ops lantiq_pcie_child_pci_ops = {
++	.map_bus = lantiq_pcie_child_config_map_bus,
++	.read = pci_generic_config_read32,
++	.write = pci_generic_config_write32,
++};
++
+ static void intel_pcie_ltssm_enable(struct intel_pcie *pcie)
+ {
+ 	regmap_update_bits(pcie->app_regmap, PCIE_APP_CCR,
+@@ -424,6 +487,13 @@ static int intel_pcie_rc_init(struct dw_pcie_rp *pp)
+ 	return intel_pcie_host_setup(pcie);
+ }
+ 
++static int lantiq_pcie_rc_init(struct dw_pcie_rp *pp)
++{
++	pp->bridge->ops = &lantiq_pcie_own_pci_ops;
++	pp->bridge->child_ops = &lantiq_pcie_child_pci_ops;
++
++	return intel_pcie_rc_init(pp);
++}
+ 
+ static bool lantiq_pcie_link_up(struct dw_pcie *pci)
+ {
+@@ -498,7 +568,7 @@ static const struct intel_pcie_soc lantiq_pcie_data = {
+ 		.write_dbi = lantiq_pcie_write_dbi,
+ 	},
+ 	.dw_pcie_host_ops	= {
+-		.host_init = intel_pcie_rc_init,
++		.init = lantiq_pcie_rc_init,
+ 	},
+ 	.app_regmap_rd_table	= &lantiq_pcie_app_regmap_rd_table,
+ };
+-- 
+2.56.1
+

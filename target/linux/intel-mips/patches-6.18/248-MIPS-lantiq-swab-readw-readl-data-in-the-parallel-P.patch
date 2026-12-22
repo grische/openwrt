@@ -1,0 +1,122 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: [PATCH] MIPS: lantiq: swab readw/readl data in the parallel PCI memory window
+
+The parallel PCI host bridge on Danube, AR9 and VR9 byte-swaps all PIO
+data crossing the FPI-to-PCI boundary, in both directions. The vendor
+kernel ran with SWAP_IO_SPACE=y and configured every MMIO window on the
+SoC to present big-endian data, so the bridge's swap was what made
+standard PCI drivers work there. This kernel runs without SWAP_IO_SPACE
+and leaves every other window (PCIe outbound, DBI, GSWIP) in its
+natural little-endian presentation, so the bridge's swap now inverts
+ath9k MMIO: the owl eeprom loader writes its init data through the
+window byte-reversed and the device enumerates with scrambled IDs.
+
+The swap cannot be turned off usefully. PCI_CR_PCI_EOI resets to 0 and
+only its two low bits do anything (probed from fresh boots on a BT
+Home Hub 5A). Bit 1 gates the bridge outright: with it clear no cycle
+reaches the bus, and a configuration read of every devfn returns the
+same stale dword rather than a master-abort's 0xFFFFFFFF. Bit 0
+selects the data presentation, and neither choice is the byte-invariant
+little-endian a PCI driver expects: EOI=2 presents the window
+word-invariant big-endian (32-bit reads return the register value
+through __raw_readl(), while 16-bit and 8-bit accesses address each
+word MSB-first), and EOI=3 swaps the byte lanes within each 32-bit
+word. EOI=2 would merely trade this patch for an address-swizzling
+one, and flipping the register on a live bridge wedges every
+transaction until the next reset, so EOI=3 it stays.
+
+Selecting SWAP_IO_SPACE instead is not an option
+because it is kernel-wide: this kernel is shared with boards whose DSL,
+switch and serial drivers all rely on readl() being little-endian.
+
+So, as a last resort, swap the data back in software for exactly this
+window: mangle-port.h makes readw/readl and writew/writel byte-swap
+accesses to the bridge's 32MiB memory window at 0x18000000, gated on a
+flag which pci-lantiq sets when it initialises the bridge. Probing on
+the Home Hub shows byte accesses through the window are
+address-preserved (a 32-bit read returning 0xFF321800 reads back as
+FF 32 18 00 at the four byte addresses), so readb/writeb need no
+address swizzle. Boards without the parallel bridge never set the flag
+and pay only a well-predicted branch per MMIO access.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+diff -Nur a/arch/mips/include/asm/mach-lantiq/mangle-port.h b/arch/mips/include/asm/mach-lantiq/mangle-port.h
+--- a/arch/mips/include/asm/mach-lantiq/mangle-port.h	1970-01-01 01:00:00.000000000 +0100
++++ b/arch/mips/include/asm/mach-lantiq/mangle-port.h	2026-12-17 14:14:05.302082060 +0000
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __ASM_MACH_LANTIQ_MANGLE_PORT_H
++#define __ASM_MACH_LANTIQ_MANGLE_PORT_H
++
++#include <linux/swab.h>
++#include <asm/addrspace.h>
++
++#define __swizzle_addr_b(port)	(port)
++#define __swizzle_addr_w(port)	(port)
++#define __swizzle_addr_l(port)	(port)
++#define __swizzle_addr_q(port)	(port)
++
++/*
++ * The parallel PCI host bridge on Danube, AR9 and VR9 byte-swaps all
++ * PIO data crossing the FPI-to-PCI boundary; its only other mode is
++ * word-invariant big-endian, never byte-invariant little-endian.
++ * Device registers in the window therefore read byte-reversed.
++ * pci-lantiq sets ltq_pci_swapped_window when it initialises the
++ * bridge, and readw/readl and writew/writel then swap the data back
++ * for addresses inside the window.  Byte accesses through the bridge
++ * are address-preserved and need no swizzle.
++ */
++extern bool ltq_pci_swapped_window;
++
++#define __ltq_pci_swapped(a) \
++	(ltq_pci_swapped_window && \
++	 (((unsigned long)(a) & ~0x01ffffffUL) == \
++	  (unsigned long)CKSEG1ADDR(0x18000000)))
++
++#define ioswabb(a, x)		(x)
++#define __mem_ioswabb(a, x)	(x)
++#define ioswabw(a, x)		(__ltq_pci_swapped(a) ? swab16(x) : (x))
++#define __mem_ioswabw(a, x)	((__force u16)cpu_to_le16(x))
++#define ioswabl(a, x)		(__ltq_pci_swapped(a) ? swab32(x) : (x))
++#define __mem_ioswabl(a, x)	((__force u32)cpu_to_le32(x))
++#define ioswabq(a, x)		(x)
++#define __mem_ioswabq(a, x)	((__force u64)cpu_to_le64(x))
++
++#endif /* __ASM_MACH_LANTIQ_MANGLE_PORT_H */
+diff -Nur a/arch/mips/lantiq/prom.c b/arch/mips/lantiq/prom.c
+--- a/arch/mips/lantiq/prom.c	2026-12-17 14:07:22.774287082 +0000
++++ b/arch/mips/lantiq/prom.c	2026-12-17 14:14:05.302128048 +0000
+@@ -23,6 +23,14 @@
+ EXPORT_SYMBOL_GPL(ebu_lock);
+ 
+ /*
++ * Set by pci-lantiq when it initialises the parallel PCI host bridge.
++ * Makes readw/readl and writew/writel byte-swap data in the bridge's
++ * memory window.  See asm/mach-lantiq/mangle-port.h.
++ */
++bool ltq_pci_swapped_window;
++EXPORT_SYMBOL(ltq_pci_swapped_window);
++
++/*
+  * this struct is filled by the soc specific detection code and holds
+  * information about the specific soc type, revision and name
+  */
+diff -Nur a/drivers/pci/controller/pci-lantiq.c b/drivers/pci/controller/pci-lantiq.c
+--- a/drivers/pci/controller/pci-lantiq.c	2026-12-17 14:07:22.775058608 +0000
++++ b/drivers/pci/controller/pci-lantiq.c	2026-12-17 14:14:05.302229571 +0000
+@@ -306,6 +306,14 @@
+ 	__raw_writel(__raw_readl(lantiq_pci->ctrl_base + PCI_CR_PCI_EOI) | 3,
+ 		    lantiq_pci->ctrl_base + PCI_CR_PCI_EOI);
+ 
++	/*
++	 * The bridge never presents a little-endian window: clearing the
++	 * swap bit in PCI_CR_PCI_EOI yields word-invariant big-endian
++	 * instead.  readw/readl and writew/writel undo the swap for the
++	 * memory window; see asm/mach-lantiq/mangle-port.h.
++	 */
++	ltq_pci_swapped_window = true;
++
+ 	temp_buffer = __raw_readl(lantiq_pci->ctrl_base + PCI_CR_BAR12MASK);
+ 	temp_buffer |= PCI_CR_BAR12MASK_BAR_DECODING_EN;
+ 	__raw_writel(temp_buffer, lantiq_pci->ctrl_base + PCI_CR_BAR12MASK);

@@ -1,0 +1,66 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: phy: lantiq: vrx200-pcie: use raw MMIO accessors for the PDI registers
+
+The PDI register window is presented in CPU byte order once the init
+function sets the PDI bit in the RCU endianness register. The driver
+accessed it through a regmap-mmio whose 16-bit accessors are
+readw()/writew(): their byte order follows CONFIG_SWAP_IO_SPACE, so on
+a platform without it every PDI access is byte-swapped, the PLL
+configuration never lands, and phy_power_on() times out with
+"PLL Link timeout, PLL status = 0x0000".
+
+Give the regmap explicit __raw accessors, which match the hardware
+contract under either configuration.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/phy/lantiq/phy-lantiq-vrx200-pcie.c
++++ b/drivers/phy/lantiq/phy-lantiq-vrx200-pcie.c
+@@ -391,6 +391,28 @@
+ 	return priv->phy;
+ }
+ 
++/*
++ * The PDI registers are accessed through the RCU byte-swap hardware, which
++ * the init function configures via the rcu-big-endian-mask. The __raw
++ * accessors keep the CPU side of that contract independent of
++ * CONFIG_SWAP_IO_SPACE; the readw()-based regmap-mmio accessors do not.
++ */
++static int ltq_vrx200_pcie_phy_reg_read(void *context, unsigned int reg,
++					unsigned int *val)
++{
++	*val = __raw_readw((__force void __iomem *)context + reg);
++
++	return 0;
++}
++
++static int ltq_vrx200_pcie_phy_reg_write(void *context, unsigned int reg,
++					 unsigned int val)
++{
++	__raw_writew(val, (__force void __iomem *)context + reg);
++
++	return 0;
++}
++
+ static int ltq_vrx200_pcie_phy_probe(struct platform_device *pdev)
+ {
+ 	static const struct regmap_config regmap_config = {
+@@ -398,6 +420,8 @@
+ 		.val_bits = 16,
+ 		.reg_stride = 2,
+ 		.max_register = PCIE_PHY_RX1_A_CTRL,
++		.reg_read = ltq_vrx200_pcie_phy_reg_read,
++		.reg_write = ltq_vrx200_pcie_phy_reg_write,
+ 	};
+ 	struct ltq_vrx200_pcie_phy_priv *priv;
+ 	struct device *dev = &pdev->dev;
+@@ -413,7 +437,8 @@
+ 	if (IS_ERR(base))
+ 		return PTR_ERR(base);
+ 
+-	priv->phy_regmap = devm_regmap_init_mmio(dev, base, &regmap_config);
++	priv->phy_regmap = devm_regmap_init(dev, NULL, (__force void *)base,
++					    &regmap_config);
+ 	if (IS_ERR(priv->phy_regmap))
+ 		return PTR_ERR(priv->phy_regmap);
+ 

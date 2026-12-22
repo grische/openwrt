@@ -1,0 +1,47 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: pinctrl: xway: use raw MMIO accessors for the GPIO registers
+
+The GPIO port registers are CPU-native; ioread32be() is only a native
+access under CONFIG_SWAP_IO_SPACE. Without it every pin read and write
+is byte-swapped: inputs report the wrong pins (on the BT Home Hub 5A
+the reset button reads as pressed on every boot, forcing failsafe and
+a factory reset) and outputs drive the wrong pins. Use the __raw
+accessors, which are native under either configuration.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/pinctrl/pinctrl-xway.c
++++ b/drivers/pinctrl/pinctrl-xway.c
+@@ -1090,7 +1090,7 @@
+ static u32 xway_pinmux_getbit(struct ltq_pinmux_info *info, u8 reg,
+ 			      u8 port_pin)
+ {
+-	return ioread32be(info->membase[0] + reg) & BIT(port_pin);
++	return __raw_readl(info->membase[0] + reg) & BIT(port_pin);
+ }
+ 
+ static void xway_pinmux_setbit(struct ltq_pinmux_info *info, u8 reg,
+@@ -1098,9 +1098,9 @@
+ {
+ 	u32 val;
+ 
+-	val = ioread32be(info->membase[0] + reg);
++	val = __raw_readl(info->membase[0] + reg);
+ 	val |= BIT(port_pin);
+-	iowrite32be(val, info->membase[0] + reg);
++	__raw_writel(val, info->membase[0] + reg);
+ }
+ 
+ static void xway_pinmux_clearbit(struct ltq_pinmux_info *info, u8 reg,
+@@ -1108,9 +1108,9 @@
+ {
+ 	u32 val;
+ 
+-	val = ioread32be(info->membase[0] + reg);
++	val = __raw_readl(info->membase[0] + reg);
+ 	val &= ~BIT(port_pin);
+-	iowrite32be(val, info->membase[0] + reg);
++	__raw_writel(val, info->membase[0] + reg);
+ }
+ 
+ /* ---------  pinconf related code --------- */
