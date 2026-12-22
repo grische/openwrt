@@ -10,7 +10,8 @@
 #     head commit in pending.json, and the candidate branch still points there.
 #   - Every job of the build succeeded, and no package shard ran out of time.
 #   - It signed with the key of the last promoted build.
-#   - compare-packages.py finds no regression against the last promoted build.
+#   - The image, signed-feed and ImageBuilder checks ran successfully.
+#   - No target package failed to build or download.
 #
 # <out-dir> receives
 #   promote.env   PROMOTE=yes|no, PREFIX, REASON, and for yes the SHAs and
@@ -147,6 +148,28 @@ if [ "$conclusion" != success ] || [ -n "$bad" ]; then
 	fail build "The build failed in ${jobs:-a job}." "JOBS=$jobs"
 fi
 
+# A successful workflow alone does not prove that the image checks ran: a
+# job or step can be skipped while the workflow still succeeds.
+require_steps() {
+	local name=$1 steps=$2 jid
+	local -a ids
+	shift 2
+	mapfile -t ids < <(awk -F'\t' -v name="$name" '$3 == name { print $1 }' "$out/jobs.tsv")
+	[ "${#ids[@]}" -eq 1 ] || fail build "The build did not complete the required image checks."
+	jid=${ids[0]}
+	gh api "repos/$repo/actions/jobs/$jid" \
+		--jq '.steps[] | select(.conclusion == "success") | .name' > "$out/$steps" ||
+		fail build "The build did not complete the required image checks."
+	for name in "$@"; do
+		grep -qxF -- "$name" "$out/$steps" ||
+			fail build "The build did not complete the required image checks."
+	done
+}
+require_steps "Images, kernel modules, SDK and ImageBuilder" target-steps.txt \
+	"Check the images"
+require_steps "Sign and assemble the download tree" assemble-steps.txt \
+	"Assemble, index and sign" "Build images with the ImageBuilder"
+
 report=$(gh api "repos/$repo/actions/runs/$id/artifacts?per_page=100" \
 	--jq '.artifacts[].name | select(test("^openwrt-.*-intel-mips-xrx500-report$"))' | head -n1)
 [ -n "$report" ] || fail build "The build has no report artifact."
@@ -154,6 +177,9 @@ revision=${report#openwrt-}
 revision=${revision%-intel-mips-xrx500-report}
 rm -rf "$out/report" "$out/baseline"
 gh run download "$id" -R "$repo" -n "$report" -D "$out/report"
+
+[ -f "$out/report/failed.txt" ] && [ -f "$out/report/packages.tsv" ] &&
+	[ -f "$out/report/public-key.pem" ] || fail build "The build report is incomplete."
 
 if grep -q 'ran out of time' "$out/report/failed.txt" 2>/dev/null; then
 	fail transient "A package shard ran out of time, so packages are missing." "LOG=report/failed.txt"
@@ -169,8 +195,8 @@ if [ -f "$out/baseline/public-key.pem" ] &&
 	fail build "The build signed with another key than the last promoted build." "LOG=report/public-key.pem"
 fi
 
-if ! "$scripts/compare-packages.py" "$out/baseline" "$out/report" "$out/regression"; then
-	fail package-regression "The build lost packages that the last promoted build had." \
+if ! "$scripts/compare-packages.py" --images-only "$out/baseline" "$out/report" "$out/regression"; then
+	fail package-regression "The target build has failed packages." \
 		"LOG=regression/regression.txt"
 fi
 

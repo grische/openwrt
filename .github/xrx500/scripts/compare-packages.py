@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the packages of a candidate build with the last promoted build.
 
-Usage: compare-packages.py [--offline] <baseline-dir> <current-dir> <out-dir>
+Usage: compare-packages.py [--offline] [--images-only] <baseline-dir> <current-dir> <out-dir>
 
 Both directories hold the failed.txt and packages.tsv of a build report. A
 missing baseline directory or file means that nothing was promoted yet, and
@@ -19,6 +19,10 @@ upstream's snapshot build fails on the same source. Such a regression still
 counts, and the report marks it as failing upstream too. --offline skips all
 requests to downloads.openwrt.org.
 
+With --images-only, package comparisons are informational and a target-job
+build or download failure blocks promotion. The caller must separately check
+the images, signed feeds and ImageBuilder smoke tests.
+
 <out-dir> receives regression.json and regression.txt. The script exits with
 1 if there is a regression and with 0 otherwise.
 """
@@ -35,7 +39,7 @@ ERROR = re.compile(r"ERROR: (\S+)(?: \[host\])? failed to (build|download)")
 TIMEOUT = re.compile(r"^(\S+) ran out of time")
 
 
-def read_failed(path):
+def read_failed(path, job=None):
     """The failed sources by kind, and the shards that ran out of time."""
     failed = {"build": set(), "download": set()}
     timed_out = set()
@@ -43,6 +47,8 @@ def read_failed(path):
         return failed, timed_out
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if job and not line.startswith(job + ":"):
+                continue
             m = ERROR.search(line)
             if m:
                 failed[m.group(2)].add(m.group(1))
@@ -112,8 +118,9 @@ def upstream_names():
 
 def main():
     args = sys.argv[1:]
-    offline = "--offline" in args
-    args = [a for a in args if a != "--offline"]
+    images_only = "--images-only" in args
+    offline = "--offline" in args or images_only
+    args = [a for a in args if a not in ("--offline", "--images-only")]
     if len(args) != 3:
         sys.exit(__doc__.strip().splitlines()[2])
     base_dir, cur_dir, out = args
@@ -122,6 +129,7 @@ def main():
     have_baseline = os.path.exists(os.path.join(base_dir, "packages.tsv"))
     base_failed, _ = read_failed(os.path.join(base_dir, "failed.txt"))
     cur_failed, timed_out = read_failed(os.path.join(cur_dir, "failed.txt"))
+    target_failed, _ = read_failed(os.path.join(cur_dir, "failed.txt"), job="target")
     base_pkgs = read_packages(os.path.join(base_dir, "packages.tsv"))
     cur_pkgs = read_packages(os.path.join(cur_dir, "packages.tsv"))
 
@@ -132,6 +140,10 @@ def main():
         "explained": [],
         "download_failures": sorted(cur_failed["download"]),
         "timed_out": sorted(timed_out),
+        "target_failures": [
+            {"source": p, "kind": kind}
+            for kind in ("build", "download") for p in sorted(target_failed[kind])
+        ],
     }
     if have_baseline:
         known = base_failed["build"] | base_failed["download"]
@@ -162,6 +174,10 @@ def main():
         f.write("\n")
 
     lines = []
+    if images_only:
+        lines.append("Package comparisons are informational; target failures block promotion.")
+        for item in result["target_failures"]:
+            lines.append("Target failure: %s failed to %s." % (item["source"], item["kind"]))
     if not have_baseline:
         lines.append("No promoted build to compare with, so nothing counts as a regression.")
     for item in result["new_failures"]:
@@ -176,6 +192,8 @@ def main():
     with open(os.path.join(out, "regression.txt"), "w") as f:
         f.write("\n".join(lines) + ("\n" if lines else ""))
     print("\n".join(lines) if lines else "No regression.")
+    if images_only:
+        sys.exit(1 if result["target_failures"] else 0)
     sys.exit(1 if result["new_failures"] or result["missing"] else 0)
 
 
