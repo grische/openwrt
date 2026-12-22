@@ -240,7 +240,7 @@ locked to collaborators.
 | `kernel-patch`       | A kernel patch fails and the kernel does not contain it     | AI fix   |
 | `config-seed`        | A line of `config.seed` does not survive `make defconfig`   | AI fix   |
 | `build`              | A job of the build failed, or the build used another key    | AI fix   |
-| `package-regression` | A package failed or went missing compared to the last promoted build | Compare with upstream's snapshot faillogs. Wait if upstream fails too. |
+| `package-regression` | A target package failed to build or download | Inspect the target build logs. |
 | `lease`              | A branch moved between the candidate and the push           | Run again |
 | `no-pin`             | The tip of the CI branch is not a valid pin commit          | Human    |
 | `transient`          | A download, a full disk, a time limit or a lost runner      | Run again once |
@@ -456,6 +456,10 @@ build and the comment, and writes what it would do into the run directory.
 ### Promotion
 
 `promote-check.sh` only promotes a build that passes all of these checks.
+The promotion workflow runs this check from the trusted
+`intel-mips-xrx500-ci-auto` branch, not from the unpromoted candidate. The
+push and failure-reporting jobs still use the current `intel-mips-xrx500-ci`
+branch.
 
 - It is a dispatched run of `xrx500.yml` on `intel-mips-xrx500-ci-next`, and
   its head commit is the one a successful update recorded in
@@ -463,11 +467,13 @@ build and the comment, and writes what it would do into the run directory.
 - The branch still points to that commit.
 - Every job succeeded, the package shards included, and no shard ran out of
   time.
+- The target job completed its image checks, and assembly completed both
+  signed-feed verification and the ImageBuilder smoke tests.
 - Its public key equals the one of the last promoted build.
-- `compare-packages.py` finds no regression against the `failed.txt` and
-  `packages.tsv` of the last promoted build. A source that failed to download
-  does not count, and the next update tries it again. A package that
-  upstream's feeds no longer have does not count either.
+- No package in the target job failed to build or download. Package shard
+  failures and changes since the last promotion remain in the comparison
+  report but do not block images that pass these checks. Optional packages
+  installed later may therefore be missing from the new feeds.
 
 The push then moves both branches with `--atomic` and a lease on each. The
 lease names the commit the update saw, so a branch that moved since then
