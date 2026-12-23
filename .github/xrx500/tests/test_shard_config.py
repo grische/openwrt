@@ -56,6 +56,23 @@ class ShardConfigTest(unittest.TestCase):
                         capture_output=True, text=True)
                     self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_disabled_hyphenated_packages_must_remain_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy = root / "policy"
+            config = root / "config"
+            policy.write_text("# CONFIG_PACKAGE_libvulkan-imagination is not set\n")
+            script = ROOT / "scripts/check-shard-config.sh"
+            for value, expected in (("# CONFIG_PACKAGE_libvulkan-imagination is not set\n", 0),
+                                        ("CONFIG_PACKAGE_libvulkan-imagination=y\n", 1),
+                                        ("CONFIG_PACKAGE_libvulkan-imagination=m\n", 1)):
+                    with self.subTest(value=value):
+                        config.write_text(value)
+                        result = subprocess.run(
+                            ["bash", str(script), str(policy), str(config)],
+                            capture_output=True, text=True)
+                        self.assertEqual(result.returncode, expected, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

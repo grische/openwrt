@@ -3,7 +3,7 @@ set -eu
 
 awk '
 	FILENAME == ARGV[1] {
-		if ($0 ~ /^# CONFIG_[A-Za-z0-9_]+ is not set$/) {
+		if ($0 ~ /^# CONFIG_[^[:space:]=]+ is not set$/) {
 			name = $0
 			sub(/^# /, "", name)
 			sub(/ is not set$/, "", name)
@@ -11,7 +11,7 @@ awk '
 		}
 		next
 	}
-	/^CONFIG_[A-Za-z0-9_]+=[ym]$/ {
+	/^CONFIG_[^[:space:]=]+=[ym]$/ {
 		split($0, entry, "=")
 		if (entry[1] in disabled) {
 			print "::error::" entry[1] " was enabled despite shard.config."
