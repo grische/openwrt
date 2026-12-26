@@ -7,8 +7,8 @@
 # No board here ships an on-card EEPROM. On the 7560, the 7583 VDSL and the
 # 7590 the calibration blobs live zlib-compressed in the urlader (mtd
 # "urlader", the first NAND partition) and have to be handed to the driver
-# through the firmware loader. The 7580 is the exception and carries no blob
-# at all; its arms below are deliberately empty and say why.
+# through the firmware loader. A 7580 may have no blobs. Its radios then
+# calibrate from on-chip OTP.
 #
 # 7560: one QCA9882 (168c:003c, QCA988X hw2.0) behind the PCIe root
 # complex at 0x18900000, which xrx500.dtsi pins to PCI domain 0 via
@@ -23,8 +23,8 @@
 # 0001:01:00.0. Both take the "pre-cal-" route; see the note at the
 # bottom of this file for why the boards differ there.
 #
-# 7580: two QCA9984 as well, on the same two root complexes and therefore
-# asking under the same two names. It is answered with nothing, on purpose.
+# 7580: two QCA9984 as well, asking under the same two names. It takes the
+# 7590's route, but a missing blob is not an error on this board.
 #
 # 7583 VDSL: two QCA9984 at the 7590's two names, 5 GHz on domain 0 and
 # 2.4 GHz on domain 1. It takes the 7590's arms.
@@ -113,30 +113,17 @@ case "$FIRMWARE" in
 		;;
 	avm,fritz7580)
 		#
-		# Also deliberately empty, but for a different reason from the
-		# 7560 above: this board has no calibration data in flash to
-		# extract, by either route. Its radios calibrate from on-chip
-		# OTP, so the right answer to every request in this file is to
-		# supply nothing and let ath10k fall through to
-		# ATH10K_CAL_MODE_OTP with board data from the generic
-		# board-2.bin, selected by the OTP board ids (3 for 5 GHz, 4
-		# for 2.4 GHz).
+		# The 7590's extraction, but a 7580 whose radios calibrate from
+		# OTP has no record to find. A failure must therefore leave no
+		# output file and must not be fatal, so that ath10k falls
+		# through to ATH10K_CAL_MODE_OTP.
 		#
-		# That is a measurement on this board, not an assumption. Both
-		# radios come up and associate on OTP calibration with the
-		# generic board data under our kernel, and the boot-loader
-		# environment carries no calibration variable, only the MAC and
-		# identity keys.
+		# ../ieee80211/05_fix_wifi_mac sets the MAC address, because
+		# OTP does not hold the unit's own.
 		#
-		# Consequence worth knowing before debugging the radios: unlike
-		# the other two boards, whose blobs carry the right address at
-		# offset 6 (which is why neither arm calls ath10k_patch_mac),
-		# nothing here hands ath10k a MAC. It gets whatever OTP holds.
-		# The unit's real WiFi addresses are in TFFS as "macwlan" and
-		# "macwlan2" if they turn out to be needed; there is no
-		# board.d route for them, so the fix would be a DT mac-address
-		# property rather than a line in this file.
-		#
+		urlader=$(find_mtd_chardev "urlader")
+		/usr/bin/fritz_cal_extract -t 7 -c -i 1 -o /lib/firmware/$FIRMWARE "$urlader" || \
+		rm -f /lib/firmware/$FIRMWARE
 		;;
 	*)
 		caldata_die "board $board is not supported yet"
@@ -159,10 +146,12 @@ case "$FIRMWARE" in
 		;;
 	avm,fritz7580)
 		#
-		# Empty, as for this board's 5 GHz radio in the case above, and
-		# for the same reason: nothing in flash to extract, OTP does the
-		# calibration. The full evidence is on that arm.
+		# Type 8, and a failure is not fatal, as in this board's type 7
+		# arm above.
 		#
+		urlader=$(find_mtd_chardev "urlader")
+		/usr/bin/fritz_cal_extract -t 8 -c -i 1 -o /lib/firmware/$FIRMWARE "$urlader" || \
+		rm -f /lib/firmware/$FIRMWARE
 		;;
 	*)
 		#
@@ -220,8 +209,8 @@ case "$FIRMWARE" in
 		;;
 	avm,fritz7580)
 		#
-		# The 7580's 5 GHz radio reaches this case too: its pre-cal arm
-		# above answers with nothing, so ath10k falls back to asking for
+		# The 7580's 5 GHz radio reaches this case when its pre-cal arm
+		# above found no record. ath10k then falls back to asking for
 		# cal, and that has to be allowed to come up empty as well.
 		# Empty rather than absent, so it does not land on the
 		# caldata_die below and call a board we support unsupported on
@@ -248,9 +237,9 @@ esac
 # QCA9984 is such a part, so pre-cal is what it wants. The 7560's
 # QCA9882 is not, so supplying pre-cal for it would be wrong — its arm
 # in the first case above exits 0 and lets the fallback happen. The 7580
-# has the 7590's parts but nothing to feed them, so it leaves both
-# requests unanswered and ends up one step further along the same chain,
-# in ath10k's OTP mode.
+# has the 7590's parts and wants pre-cal too. Without a record in the
+# urlader both requests stay unanswered, and ath10k ends up one step
+# further along the same chain, in its OTP mode.
 #
 # Leaving such a request unanswered costs nothing on this platform, which
 # is worth recording because it is not obvious: the generic kernel config

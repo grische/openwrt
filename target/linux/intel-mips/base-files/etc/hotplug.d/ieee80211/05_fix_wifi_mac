@@ -3,17 +3,17 @@
 #
 # Per-unit WiFi MAC addresses for the AVM FRITZ!Box 7580.
 #
-# Only this board needs it. The 7560 and the 7590 keep their calibration
-# blobs in the urlader, and those blobs already carry the right address at
-# offset 6 — which is why ../firmware/11-ath10k-caldata patches neither of
-# them. The 7580 has no blob at all (see that file for the search that
-# established it), so both of its QCA9984s calibrate from on-chip OTP and take
-# their address from OTP as well. What OTP holds there is not this unit's
-# address but Qualcomm's reference-design test pattern, identical on every
-# 7580 ever built: 12:34:56:78:90:12 on the 5 GHz radio and 00:03:7f:12:34:56
-# — the plain QCA OUI with a counting-pattern tail — on the 2.4 GHz one.
-# Two 7580s in the same room therefore come up with the same BSSIDs, on both
-# bands, and mesh or WDS between them cannot work at all.
+# Only this board needs it. Calibration blobs from the urlader already carry
+# the right address at offset 6, which is why ../firmware/11-ath10k-caldata
+# patches none of them. A 7580 may have no blobs, and its two QCA9984s then
+# take their address from on-chip OTP along with the calibration. What OTP
+# holds there is not this unit's address but Qualcomm's reference-design test
+# pattern: 12:34:56:78:90:12 on the 5 GHz radio and 00:03:7f:12:34:56 on the
+# 2.4 GHz one. Two such 7580s in the same room come up with the same BSSIDs,
+# on both bands, and mesh or WDS between them cannot work at all.
+#
+# The script does not check where the calibration came from. The address it
+# writes is the radio's own in either case.
 #
 # The unit's real addresses are in TFFS under the names "macwlan" (5 GHz) and
 # "macwlan2" (2.4 GHz). They are read by name, never by arithmetic on another
@@ -100,9 +100,9 @@ avm,fritz7580)
 	#
 	# And the same validation: anything that is not MAC-shaped — an empty
 	# string from a missing key, an error message, a partition that could
-	# not be found — writes nothing at all and leaves the radio on its OTP
-	# address. That degrades silently to today's behaviour, which is
-	# duplicate-but-working BSSIDs; writing a guessed or half-read address
+	# not be found — writes nothing at all and leaves the radio on the
+	# address it came up with. At worst that is the OTP test pattern, a
+	# duplicate-but-working BSSID; writing a guessed or half-read address
 	# instead would be a radio that does not come up. The kernel would
 	# reject a malformed write anyway (mac_pton in the sysfs store), but
 	# the point is not to attempt it.
