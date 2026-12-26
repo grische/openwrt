@@ -387,12 +387,9 @@ define Device/avm_fritz7580
   # the front panel hangs off the same SSO shift register, so kmod-leds-lgm-sso
   # rather than kmod-leds-gpio.
   #
-  # fritz-caldata is the one entry this board may not need. Unlike the 7560 and
-  # the 7590, whose per-unit calibration blobs sit zlib-compressed in the
-  # urlader, this board's radios calibrate from on-chip OTP, and
-  # ../base-files' 11-ath10k-caldata extracts nothing for it. The package is
-  # kept anyway, as bring-up insurance. Drop it once both radios are proven to
-  # associate on OTP calibration alone.
+  # fritz-caldata stays although a 7580 whose radios calibrate from on-chip OTP
+  # has no use for it. ../base-files' 11-ath10k-caldata needs it to look for
+  # calibration data in the urlader.
   DEVICE_PACKAGES := fritz-tffs-nand fritz-caldata kmod-dsa-lantiq-gswip-xrx500 \
 	xrx500-phy11g-firmware \
 	pciutils kmod-ath10k ath10k-firmware-qca9984 wpad-basic-mbedtls \
