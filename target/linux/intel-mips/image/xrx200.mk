@@ -63,6 +63,23 @@ define Device/bt_homehub-v5a
 endef
 TARGET_DEVICES += bt_homehub-v5a
 
+define Device/draytek_vigor2860
+  $(Device/dsa-migration)
+  $(Device/NAND)
+  DEVICE_VENDOR := DrayTek
+  DEVICE_MODEL := Vigor 2860
+  DEVICE_VARIANT := ac
+  SOC := vr9
+  KERNEL_SIZE := 4096k
+  IMAGE_SIZE := 27392k
+  UBINIZE_OPTS := -E 5
+  DEVICE_PACKAGES := kmod-dsa-qca8k kmod-phy-qca83xx kmod-usb-dwc2 \
+	kmod-usb-ledtrig-usbport kmod-ath10k ath10k-firmware-qca988x \
+	kmod-rt2800-pci rt2800-pci-firmware wpad-basic-mbedtls \
+	xrx200-rev1.2-phy11g-firmware $(VR9_DSL_PACKAGES)
+endef
+TARGET_DEVICES += draytek_vigor2860
+
 define Device/draytek_vigor2862
   $(Device/dsa-migration)
   $(Device/NAND)
