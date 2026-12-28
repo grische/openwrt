@@ -1,11 +1,8 @@
 From 3d534ae1de2d94b62df83451b3f7e4a9c2499f37 Mon Sep 17 00:00:00 2001
 From: David Woodhouse <dwmw2@infradead.org>
 Date: Tue, 15 Dec 2026 17:08:13 +0000
-Subject: [PATCH 39/39] irqchip: add a driver for the Lantiq/Intel xRX PCIe MSI
+Subject: [PATCH] irqchip: add a driver for the Lantiq/Intel xRX PCIe MSI
  PICs
-MIME-Version: 1.0
-Content-Type: text/plain; charset=UTF-8
-Content-Transfer-Encoding: 8bit
 
 Each PCIe root complex on Lantiq xRX200/xRX300 and Intel xRX500
 (GRX350/GRX550) SoCs is paired with an MSI PIC: the DesignWare core
@@ -14,45 +11,141 @@ to a dedicated AHB window, matches the 16-bit message data against a
 16-entry table, and raises one of up to 8 parent interrupt lines per
 matching entry.
 
-The driver is a hierarchical irqchip stacked on the parent interrupt
+The driver is an MSI parent domain stacked on the parent interrupt
 controller (the hierarchical ICU on xRX200/xRX300, the MIPS GIC on
 xRX500), derived from Martin Blumenstingl's irq-lantiq-msi-pic.c.
 
-The PIC compares message data in the byte order the AHB delivers it,
-so its endian register must mirror the inbound byte-swapper in front
-of the port it serves: always-on on xRX200, per-port on xRX300 and
-xRX500 (the "intel,inbound-swap" property, found through the port
-node whose msi-parent references this PIC). The xRX300 keying is from
-the DrayTek Vigor 2862 (GRX390), where the working configuration runs
-the inbound swapper off and the PIC decodes little-endian.
+The PIC registers are attached to the bus in CPU byte order on all
+three families; a byte-swapped store corrupts the table entry so that
+the message data never matches. The byte order of the snooped message
+data is a separate matter: the PIC compares it in the order the AHB
+delivers it, so its endian register must mirror the inbound
+byte-swapper in front of the port it serves - always-on on xRX200,
+per-port on xRX300 and xRX500 (the "intel,inbound-swap" property,
+found through the port node whose msi-parent references this PIC).
 
-Root ports themselves are kept on INTx by an early fixup: if portdrv
-enables MSI on a root port, the DWC core terminates inbound writes
-matching the root port's MSI capability address instead of forwarding
-them to the AHB, and all PIC vectors share one message address, so
-that would break every endpoint MSI behind that port (established on
-xRX200 hardware).
+The PIC output is a pulse, so each parent line must trigger on the
+rising edge. The parent's .alloc does not configure the trigger from
+the fwspec (the MIPS GIC installs its level handler regardless), so
+the driver sets it explicitly after allocating, as irq-gic-v2m.c
+does. On the NETGEAR D7000v2 (GRX350) that is the difference between
+zero interrupts, with the pulse never latching on the level-configured
+GIC line, and the VRX320 DSL datapath running.
 
-The register programming model and the root-port fixup are proven on
-xRX200 hardware (ath10k QCA988x in a BT Home Hub 5A, single vector,
-no spurious interrupts) — but with a chained variant of this driver
-on the flat ICU. This hierarchical driver is itself untested on
-hardware so far, as are multi-MSI and the xRX500.
+Root ports served by a PIC are kept on INTx by an early fixup: if
+portdrv enables MSI on such a root port, the DWC core terminates
+inbound writes matching the root port's MSI capability address instead
+of forwarding them to the AHB, and all PIC vectors share one message
+address, so that would break every endpoint MSI behind that port
+(established on xRX200 hardware). Ports without a PIC are left alone.
+
+Tested on the DrayTek Vigor 2862 (GRX390) and the NETGEAR D7000v2
+(GRX350, MIPS GIC parent), both running the VRX320 DSL datapath over
+PIC-delivered MSIs. The xRX200 programming model is proven on a BT
+Home Hub 5A (ath10k QCA988x), though with a chained predecessor of
+this driver on the flat ICU.
 
 Signed-off-by: David Woodhouse <dwmw2@infradead.org>
-On the xRX200 (VR9) the PIC registers are attached to the bus in CPU
-byte order (this tree runs the RCU AHB slave byte-swappers disabled),
-so the byte-swapped accessors used on xRX300/xRX500 corrupt the table
-entries there. The register accessors are keyed off the match data:
-native on xRX200, byte-swapped elsewhere.
 
 ---
+ .../intel,xrx500-msi-pic.yaml              |  84 +++
  drivers/irqchip/Kconfig                    |  10 +
  drivers/irqchip/Makefile                   |   1 +
- drivers/irqchip/irq-intel-xrx500-msi-pic.c | 438 +++++++++++++++++++++
- 3 files changed, 449 insertions(+)
+ drivers/irqchip/irq-intel-xrx500-msi-pic.c | 471 ++++++
+ 4 files changed, 566 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/interrupt-controller/intel,xrx500-msi-pic.yaml
  create mode 100644 drivers/irqchip/irq-intel-xrx500-msi-pic.c
 
+diff --git a/Documentation/devicetree/bindings/interrupt-controller/intel,xrx500-msi-pic.yaml b/Documentation/devicetree/bindings/interrupt-controller/intel,xrx500-msi-pic.yaml
+new file mode 100644
+index 00000000000..11111111111
+--- /dev/null
++++ b/Documentation/devicetree/bindings/interrupt-controller/intel,xrx500-msi-pic.yaml
+@@ -0,0 +1,84 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/interrupt-controller/intel,xrx500-msi-pic.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Lantiq/Intel xRX PCIe MSI PIC
++
++maintainers:
++  - David Woodhouse <dwmw2@infradead.org>
++
++description: |
++  Each PCIe root complex on Lantiq xRX200/xRX300 and Intel xRX500
++  (GRX350/GRX550) SoCs is paired with an MSI programmable interrupt
++  controller. The DesignWare core cannot terminate MSI writes itself,
++  so this block snoops memory writes to a dedicated AHB window, matches
++  the 16-bit message data against a 16-entry table, and raises one of
++  up to 8 parent interrupt lines per matching entry.
++
++  The PIC compares the message data in the byte order the AHB delivers
++  it, which depends on the inbound byte-swapper in front of the port
++  the PIC serves. The driver determines that from the
++  "intel,inbound-swap" property of the PCIe port node whose msi-parent
++  references this PIC (the swapper is always on for xRX200 ports).
++
++properties:
++  compatible:
++    enum:
++      - intel,xrx500-msi-pic
++      - lantiq,xrx200-msi-pic
++      - lantiq,xrx300-msi-pic
++
++  reg:
++    items:
++      - description: match table registers
++      - description: AHB window the PIC snoops for MSI writes
++
++  reg-names:
++    items:
++      - const: pic
++      - const: msi
++
++  interrupts:
++    minItems: 1
++    maxItems: 8
++    description:
++      Parent interrupt line for each of the PIC's output lines, in
++      order. Each output is a pulse, triggering on the rising edge.
++
++  msi-controller: true
++
++  clocks:
++    maxItems: 1
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - interrupts
++  - msi-controller
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/mips-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    msi-controller@18c00000 {
++        compatible = "intel,xrx500-msi-pic";
++        reg = <0x18c00000 0x100000>,
++              <0x18b00000 0x100000>;
++        reg-names = "pic", "msi";
++        msi-controller;
++        interrupt-parent = <&gic>;
++        interrupts = <GIC_SHARED 24 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 25 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 26 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 27 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 28 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 29 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 30 IRQ_TYPE_EDGE_RISING>,
++                     <GIC_SHARED 31 IRQ_TYPE_EDGE_RISING>;
++    };
 diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
 index fa120255239..a80d8d79442 100644
 --- a/drivers/irqchip/Kconfig
@@ -91,7 +184,7 @@ new file mode 100644
 index 00000000000..11111111111
 --- /dev/null
 +++ b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,471 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel xRX500 (GRX350/GRX550) PCIe MSI Programmable Interrupt Controller.
@@ -147,42 +240,35 @@ index 00000000000..11111111111
 +
 +struct xrx500_msi_pic_match_data {
 +	bool always_inbound_swap;
-+	bool native_regs;
 +};
 +
 +struct xrx500_msi_pic {
 +	struct device		*dev;
 +	void __iomem		*pic_base;
 +	phys_addr_t		msi_addr;
-+	struct irq_domain	*middle_domain;
 +	struct mutex		lock;
 +	int			nr_lines;
-+	bool			native_regs;
 +	DECLARE_BITMAP(used, XRX500_MSI_PIC_NUM_LINES);
 +};
 +
 +/*
-+ * The PIC registers on xRX500 are attached through a byte-swapping
-+ * bus bridge and take the byte-swapped accessors. On xRX200 and
-+ * xRX300 the registers are attached in CPU byte order and a swapped
-+ * store corrupts the entry, so they take native accessors.
++ * The PIC registers are attached to the bus in CPU byte order on all
++ * three families; a byte-swapped store corrupts the entry so that the
++ * incoming message data never matches. The vendor drivers use plain
++ * unswapped stores too. Note this is the attachment of the registers
++ * themselves; the byte order of the snooped message data is a separate
++ * matter, handled through the ENDIAN register below.
 + */
 +static u32 xrx500_msi_pic_read_reg(struct xrx500_msi_pic *priv,
 +				   unsigned int offset)
 +{
-+	if (priv->native_regs)
-+		return __raw_readl(priv->pic_base + offset);
-+
-+	return ioread32be(priv->pic_base + offset);
++	return __raw_readl(priv->pic_base + offset);
 +}
 +
 +static void xrx500_msi_pic_write_reg(struct xrx500_msi_pic *priv,
 +				     unsigned int offset, u32 val)
 +{
-+	if (priv->native_regs)
-+		__raw_writel(val, priv->pic_base + offset);
-+	else
-+		iowrite32be(val, priv->pic_base + offset);
++	__raw_writel(val, priv->pic_base + offset);
 +}
 +
 +static void xrx500_msi_pic_write_entry(struct xrx500_msi_pic *priv,
@@ -265,6 +351,7 @@ index 00000000000..11111111111
 +	struct xrx500_msi_pic *priv = domain->host_data;
 +	struct of_phandle_args oirq;
 +	struct irq_fwspec fwspec;
++	struct irq_data *d;
 +	int ret, i;
 +
 +	ret = of_irq_parse_one(priv->dev->of_node, hwirq, &oirq);
@@ -277,7 +364,27 @@ index 00000000000..11111111111
 +		fwspec.param[i] = oirq.args[i];
 +	of_node_put(oirq.np);
 +
-+	return irq_domain_alloc_irqs_parent(domain, virq, 1, &fwspec);
++	ret = irq_domain_alloc_irqs_parent(domain, virq, 1, &fwspec);
++	if (ret)
++		return ret;
++
++	/*
++	 * The PIC output is a pulse, so the parent line must trigger on
++	 * the rising edge. The parent's .alloc does not configure the
++	 * trigger from the fwspec (the MIPS GIC, for one, installs its
++	 * level chip regardless), so set it explicitly here, as
++	 * irq-gic-v2m.c does.
++	 */
++	d = irq_domain_get_irq_data(domain->parent, virq);
++	if (d->chip->irq_set_type) {
++		ret = d->chip->irq_set_type(d, IRQ_TYPE_EDGE_RISING);
++		if (ret) {
++			irq_domain_free_irqs_parent(domain, virq, 1);
++			return ret;
++		}
++	}
++
++	return 0;
 +}
 +
 +static int xrx500_msi_pic_middle_alloc(struct irq_domain *domain,
@@ -288,11 +395,21 @@ index 00000000000..11111111111
 +	int pos, ret, i;
 +	u32 val;
 +
++	/*
++	 * Reserve exactly nr_irqs entries, aligned to the allocation
++	 * size: multi-MSI devices modify the low bits of the message
++	 * data to select a vector, so the base entry's data must be
++	 * naturally aligned. The interrupts may be freed one at a
++	 * time, so an exact reservation is released correctly either
++	 * way.
++	 */
 +	mutex_lock(&priv->lock);
-+	pos = bitmap_find_free_region(priv->used, priv->nr_lines,
-+				      get_count_order(nr_irqs));
++	pos = bitmap_find_next_zero_area(priv->used, priv->nr_lines, 0,
++					 nr_irqs, nr_irqs - 1);
++	if (pos < priv->nr_lines)
++		bitmap_set(priv->used, pos, nr_irqs);
 +	mutex_unlock(&priv->lock);
-+	if (pos < 0)
++	if (pos >= priv->nr_lines)
 +		return -ENOSPC;
 +
 +	for (i = 0; i < nr_irqs; i++) {
@@ -325,7 +442,7 @@ index 00000000000..11111111111
 +err_free:
 +	irq_domain_free_irqs_parent(domain, virq, i);
 +	mutex_lock(&priv->lock);
-+	bitmap_release_region(priv->used, pos, get_count_order(nr_irqs));
++	bitmap_clear(priv->used, pos, nr_irqs);
 +	mutex_unlock(&priv->lock);
 +	return ret;
 +}
@@ -345,8 +462,7 @@ index 00000000000..11111111111
 +	irq_domain_free_irqs_parent(domain, virq, nr_irqs);
 +
 +	mutex_lock(&priv->lock);
-+	bitmap_release_region(priv->used, data->hwirq,
-+			      get_count_order(nr_irqs));
++	bitmap_clear(priv->used, data->hwirq, nr_irqs);
 +	mutex_unlock(&priv->lock);
 +}
 +
@@ -356,21 +472,55 @@ index 00000000000..11111111111
 +	.free	= xrx500_msi_pic_middle_free,
 +};
 +
-+/*
-+ * Keep the root ports themselves on INTx: if portdrv enables MSI on a
-+ * root port, the DWC core terminates inbound writes matching the root
-+ * port's MSI capability address instead of forwarding them to the AHB,
-+ * and all PIC vectors share one message address, so that would break
-+ * every endpoint MSI behind that port. Established on xRX200 hardware;
-+ * the same DWC core generation is used here.
-+ */
-+static bool xrx500_msi_pic_present;
++static const struct xrx500_msi_pic_match_data xrx500_msi_pic_data = {
++	.always_inbound_swap	= false,
++};
 +
++static const struct xrx500_msi_pic_match_data xrx200_msi_pic_data = {
++	.always_inbound_swap	= true,
++};
++
++static const struct xrx500_msi_pic_match_data xrx300_msi_pic_data = {
++	.always_inbound_swap	= false,
++};
++
++static const struct of_device_id xrx500_msi_pic_of_match[] = {
++	{ .compatible = "intel,xrx500-msi-pic", .data = &xrx500_msi_pic_data },
++	{ .compatible = "lantiq,xrx200-msi-pic", .data = &xrx200_msi_pic_data },
++	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx300_msi_pic_data },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
++
++/*
++ * Keep the root ports served by a PIC on INTx: if portdrv enables MSI
++ * on such a root port, the DWC core terminates inbound writes matching
++ * the root port's MSI capability address instead of forwarding them to
++ * the AHB, and all PIC vectors share one message address, so that
++ * would break every endpoint MSI behind that port. Established on
++ * xRX200 hardware; the same DWC core generation is used here. Ports
++ * without a PIC (no msi-parent reference to one) are left alone.
++ */
 +static void xrx500_msi_pic_quirk_rc_no_msi(struct pci_dev *pdev)
 +{
-+	if (xrx500_msi_pic_present && pci_is_root_bus(pdev->bus) &&
-+	    pdev->hdr_type == PCI_HEADER_TYPE_BRIDGE)
++	struct pci_host_bridge *bridge;
++	struct of_phandle_args args;
++	struct device_node *np;
++
++	if (!pci_is_root_bus(pdev->bus) ||
++	    pdev->hdr_type != PCI_HEADER_TYPE_BRIDGE)
++		return;
++
++	bridge = pci_find_host_bridge(pdev->bus);
++	np = bridge->dev.parent ? bridge->dev.parent->of_node : NULL;
++	if (!np || of_parse_phandle_with_optional_args(np, "msi-parent",
++						       "#msi-cells", 0, &args))
++		return;
++
++	if (of_match_node(xrx500_msi_pic_of_match, args.np))
 +		pdev->no_msi = 1;
++
++	of_node_put(args.np);
 +}
 +DECLARE_PCI_FIXUP_EARLY(PCI_ANY_ID, PCI_ANY_ID, xrx500_msi_pic_quirk_rc_no_msi);
 +
@@ -407,9 +557,9 @@ index 00000000000..11111111111
 +static int xrx500_msi_pic_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
-+	struct fwnode_handle *fwnode = dev_fwnode(dev);
 +	const struct xrx500_msi_pic_match_data *match_data;
 +	struct irq_domain *parent_domain;
++	struct irq_domain_info info;
 +	struct xrx500_msi_pic *priv;
 +	struct resource *msi_res;
 +	struct clk *clk;
@@ -424,7 +574,6 @@ index 00000000000..11111111111
 +		return -ENOMEM;
 +
 +	priv->dev = dev;
-+	priv->native_regs = match_data->native_regs;
 +	mutex_init(&priv->lock);
 +
 +	priv->nr_lines = of_irq_count(dev->of_node);
@@ -477,49 +626,26 @@ index 00000000000..11111111111
 +		xrx500_msi_pic_write_entry(priv, i,
 +					   XRX500_MSI_PIC_TABLE_INT_DISABLE);
 +
-+	priv->middle_domain = irq_domain_create_linear(fwnode,
-+						       priv->nr_lines,
-+						       &xrx500_msi_pic_middle_ops,
-+						       priv);
-+	if (!priv->middle_domain)
++	info = (struct irq_domain_info){
++		.fwnode		= dev_fwnode(dev),
++		.ops		= &xrx500_msi_pic_middle_ops,
++		.host_data	= priv,
++		.size		= priv->nr_lines,
++		.parent		= parent_domain,
++		.dev		= dev,
++	};
++
++	if (!msi_create_parent_irq_domain(&info, &xrx500_msi_pic_parent_ops))
 +		return dev_err_probe(dev, -ENOMEM,
-+				     "failed to create the middle IRQ domain\n");
-+
-+	priv->middle_domain->parent = parent_domain;
-+
-+	irq_domain_update_bus_token(priv->middle_domain, DOMAIN_BUS_NEXUS);
-+	priv->middle_domain->flags |= IRQ_DOMAIN_FLAG_MSI_PARENT;
-+	priv->middle_domain->msi_parent_ops = &xrx500_msi_pic_parent_ops;
++				     "failed to create the MSI parent domain\n");
 +
 +	platform_set_drvdata(pdev, priv);
-+	xrx500_msi_pic_present = true;
 +
 +	dev_info(dev, "%d MSI vectors, window at %pa\n", priv->nr_lines,
 +		 &priv->msi_addr);
 +
 +	return 0;
 +}
-+
-+static const struct xrx500_msi_pic_match_data xrx500_msi_pic_data = {
-+	.always_inbound_swap	= false,
-+};
-+
-+static const struct xrx500_msi_pic_match_data xrx200_msi_pic_data = {
-+	.always_inbound_swap	= true,
-+	.native_regs		= true,
-+};
-+
-+static const struct xrx500_msi_pic_match_data xrx300_msi_pic_data = {
-+	.native_regs		= true,
-+};
-+
-+static const struct of_device_id xrx500_msi_pic_of_match[] = {
-+	{ .compatible = "intel,xrx500-msi-pic", .data = &xrx500_msi_pic_data },
-+	{ .compatible = "lantiq,xrx200-msi-pic", .data = &xrx200_msi_pic_data },
-+	{ .compatible = "lantiq,xrx300-msi-pic", .data = &xrx300_msi_pic_data },
-+	{ /* sentinel */ }
-+};
-+MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
 +
 +static struct platform_driver xrx500_msi_pic_driver = {
 +	.probe		= xrx500_msi_pic_probe,
