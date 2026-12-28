@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,527 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NETGEAR D7000v2 (GRX350). Built by Foxconn on the Intel EASY350 ANYWAN
@@ -22,6 +22,11 @@
 +
 +	aliases {
 +		serial0 = &asc0;
++
++		led-boot = &led_power;
++		led-failsafe = &led_power_amber;
++		led-running = &led_power;
++		led-upgrade = &led_power_amber;
 +	};
 +
 +	chosen {
@@ -90,10 +95,86 @@
 +	};
 +
 +	/*
-+	 * The front-panel LEDs sit behind the SSO shift-register LED
-+	 * controller, which has no driver in this tree, so no leds
-+	 * node yet.
++	 * Plain GPIO lamps, all active low. Lines and names from the
++	 * vendor GPL drop's gpio_drv.h (GPIO_POWER_GREEN_LED and
++	 * friends); the SSO LED controller is unused on this board.
++	 * Lines 32 and up sit in the second bank.
 +	 */
++	leds {
++		compatible = "gpio-leds";
++
++		/*
++		 * Lit as soon as the driver probes: the lamp is already
++		 * on when the kernel starts, and blinking it off
++		 * mid-boot would read as a failed boot.
++		 */
++		led_power: led-0 {
++			label = "green:power";
++			gpios = <&gpio1 2 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++
++		led_power_amber: led-1 {
++			label = "amber:power";
++			gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-2 {
++			label = "green:dsl";
++			gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-3 {
++			label = "green:internet";
++			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-4 {
++			label = "amber:internet";
++			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-5 {
++			label = "green:wlan2g";
++			gpios = <&gpio0 28 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-6 {
++			label = "green:wlan5g";
++			gpios = <&gpio0 29 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-7 {
++			label = "green:wps";
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		/* The lamp behind the wifi on/off button. */
++		led-8 {
++			label = "green:wifi";
++			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-9 {
++			label = "green:usb1";
++			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-10 {
++			label = "green:usb2";
++			gpios = <&gpio0 31 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++	};
 +};
 +
 +/*
