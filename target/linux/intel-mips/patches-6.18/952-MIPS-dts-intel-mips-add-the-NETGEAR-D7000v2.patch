@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,406 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NETGEAR D7000v2 (GRX350). Built by Foxconn on the Intel EASY350 ANYWAN
@@ -25,7 +25,7 @@
 +	};
 +
 +	chosen {
-+		bootargs = "earlycon=lantiq,0x16600000 clk_ignore_unused";
++		bootargs = "earlycon=lantiq,0x16600000 clk_ignore_unused ignore_loglevel netconsole=6665@192.168.1.1/lan1,6666@192.168.1.2/;6665@192.168.1.1/lan2,6666@192.168.1.2/;6665@192.168.1.1/lan3,6666@192.168.1.2/;6665@192.168.1.1/lan4,6666@192.168.1.2/";
 +		stdout-path = "serial0:115200n8";
 +	};
 +
@@ -256,6 +256,7 @@
 +			partition@15c0000 {
 +				label = "system_sw";
 +				reg = <0x15c0000 0x6900000>;
++				compatible = "linux,ubi";
 +			};
 +
 +			partition@7ec0000 {
