@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,534 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NETGEAR D7000v2 (GRX350). Built by Foxconn on the Intel EASY350 ANYWAN
@@ -50,9 +50,16 @@
 +		#size-cells = <1>;
 +		ranges;
 +
-+		/* The VMB firmware mailbox at the bottom of RAM. */
++		/*
++		 * The first 64 KiB of RAM belong to the boot chain.  The
++		 * VMB mailbox is the first page.  The IBL code that the
++		 * parked VPEs execute while waiting for a launch message
++		 * is at offset 0x1000, and their stacks are at offset
++		 * 0x8000.  A parked VPE whose code is handed to the page
++		 * allocator executes garbage when the doorbell wakes it.
++		 */
 +		vmb_mailbox: vmb@20000000 {
-+			reg = <0x20000000 0x1000>;
++			reg = <0x20000000 0x10000>;
 +			no-map;
 +		};
 +
