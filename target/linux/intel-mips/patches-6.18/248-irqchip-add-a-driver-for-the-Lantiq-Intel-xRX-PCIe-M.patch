@@ -32,12 +32,12 @@ does. On the NETGEAR D7000v2 (GRX350) that is the difference between
 zero interrupts, with the pulse never latching on the level-configured
 GIC line, and the VRX320 DSL datapath running.
 
-Root ports served by a PIC are kept on INTx by an early fixup: if
-portdrv enables MSI on such a root port, the DWC core terminates
-inbound writes matching the root port's MSI capability address instead
-of forwarding them to the AHB, and all PIC vectors share one message
-address, so that would break every endpoint MSI behind that port
-(established on xRX200 hardware). Ports without a PIC are left alone.
+Root ports served by a PIC must themselves stay on INTx: all PIC
+vectors share one message address, and a root port whose own MSI
+capability is armed with it consumes the endpoints' message writes
+instead of forwarding them to the AHB where the PIC snoops
+(established on xRX200 hardware). The root complex driver hides the
+port's MSI capability to enforce that; see pcie-intel-gw.
 
 Tested on the DrayTek Vigor 2862 (GRX390) and the NETGEAR D7000v2
 (GRX350, MIPS GIC parent), both running the VRX320 DSL datapath over
@@ -51,8 +51,8 @@ Signed-off-by: David Woodhouse <dwmw2@infradead.org>
  .../intel,xrx500-msi-pic.yaml              |  84 +++
  drivers/irqchip/Kconfig                    |  10 +
  drivers/irqchip/Makefile                   |   1 +
- drivers/irqchip/irq-intel-xrx500-msi-pic.c | 471 ++++++
- 4 files changed, 566 insertions(+)
+ drivers/irqchip/irq-intel-xrx500-msi-pic.c | 438 ++++++
+ 4 files changed, 533 insertions(+)
  create mode 100644 Documentation/devicetree/bindings/interrupt-controller/intel,xrx500-msi-pic.yaml
  create mode 100644 drivers/irqchip/irq-intel-xrx500-msi-pic.c
 
@@ -184,7 +184,7 @@ new file mode 100644
 index 00000000000..11111111111
 --- /dev/null
 +++ b/drivers/irqchip/irq-intel-xrx500-msi-pic.c
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,438 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel xRX500 (GRX350/GRX550) PCIe MSI Programmable Interrupt Controller.
@@ -218,7 +218,6 @@ index 00000000000..11111111111
 +#include <linux/of.h>
 +#include <linux/of_address.h>
 +#include <linux/of_irq.h>
-+#include <linux/pci.h>
 +#include <linux/platform_device.h>
 +#include <linux/property.h>
 +
@@ -491,38 +490,6 @@ index 00000000000..11111111111
 +	{ /* sentinel */ }
 +};
 +MODULE_DEVICE_TABLE(of, xrx500_msi_pic_of_match);
-+
-+/*
-+ * Keep the root ports served by a PIC on INTx: if portdrv enables MSI
-+ * on such a root port, the DWC core terminates inbound writes matching
-+ * the root port's MSI capability address instead of forwarding them to
-+ * the AHB, and all PIC vectors share one message address, so that
-+ * would break every endpoint MSI behind that port. Established on
-+ * xRX200 hardware; the same DWC core generation is used here. Ports
-+ * without a PIC (no msi-parent reference to one) are left alone.
-+ */
-+static void xrx500_msi_pic_quirk_rc_no_msi(struct pci_dev *pdev)
-+{
-+	struct pci_host_bridge *bridge;
-+	struct of_phandle_args args;
-+	struct device_node *np;
-+
-+	if (!pci_is_root_bus(pdev->bus) ||
-+	    pdev->hdr_type != PCI_HEADER_TYPE_BRIDGE)
-+		return;
-+
-+	bridge = pci_find_host_bridge(pdev->bus);
-+	np = bridge->dev.parent ? bridge->dev.parent->of_node : NULL;
-+	if (!np || of_parse_phandle_with_optional_args(np, "msi-parent",
-+						       "#msi-cells", 0, &args))
-+		return;
-+
-+	if (of_match_node(xrx500_msi_pic_of_match, args.np))
-+		pdev->no_msi = 1;
-+
-+	of_node_put(args.np);
-+}
-+DECLARE_PCI_FIXUP_EARLY(PCI_ANY_ID, PCI_ANY_ID, xrx500_msi_pic_quirk_rc_no_msi);
 +
 +/*
 + * Find the PCIe port node whose msi-parent points at this PIC, and
