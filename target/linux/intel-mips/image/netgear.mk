@@ -33,6 +33,7 @@ define Device/netgear_d7000-v2
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   DEVICE_PACKAGES := kmod-dsa-lantiq-gswip-xrx500 xrx500-phy11g-firmware \
-	uboot-envtools
+	uboot-envtools kmod-vrx320-ep kmod-vrx320-tc-ptm kmod-ltq-vdsl-vr10 \
+	kmod-ltq-vdsl-vr10-mei ltq-vdsl-vr10-app dsl-vr10-firmware-xdsl
 endef
 TARGET_DEVICES += netgear_d7000-v2
