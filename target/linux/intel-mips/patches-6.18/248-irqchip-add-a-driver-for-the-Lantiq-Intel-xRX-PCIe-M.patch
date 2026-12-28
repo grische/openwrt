@@ -64,7 +64,7 @@ index fa120255239..a80d8d79442 100644
 +config INTEL_XRX500_MSI_PIC
 +	bool "Intel/Lantiq xRX PCIe MSI PIC"
 +	depends on PCI_MSI
-+	depends on SOC_TYPE_XWAY || COMPILE_TEST
++	depends on SOC_TYPE_XWAY || INTEL_MIPS || COMPILE_TEST
 +	select IRQ_DOMAIN_HIERARCHY
 +	help
 +	  Provide a driver for the MSI programmable interrupt controllers
