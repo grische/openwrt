@@ -1,0 +1,27 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mtd: rawnand: lantiq-xrx500: disallow subpage writes
+
+The vendor boot loader on these SoCs reads and writes UBI with a
+2048-byte VID header offset. With subpage writes advertised, Linux
+UBI defaults to placing VID headers at offset 512, which creates
+volumes the boot loader cannot read and refuses to attach the
+existing flash layout without a manual vid_hdr_offset override.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/mtd/nand/raw/lantiq-xrx500-nand.c
++++ b/drivers/mtd/nand/raw/lantiq-xrx500-nand.c
+@@ -408,6 +408,13 @@ static int xrx500_nand_probe(struct plat
+ 	nand_set_flash_node(&host->chip, chip_np);
+ 	nand_set_controller_data(&host->chip, host);
+ 
++	/*
++	 * The boot loader reads and writes UBI with a 2048-byte VID
++	 * header offset. Subpage writes would make Linux UBI place VID
++	 * headers at offset 512, which the boot loader cannot read.
++	 */
++	host->chip.options |= NAND_NO_SUBPAGE_WRITE;
++
+ 	mtd = nand_to_mtd(&host->chip);
+ 	mtd->dev.parent = dev;
+ 
