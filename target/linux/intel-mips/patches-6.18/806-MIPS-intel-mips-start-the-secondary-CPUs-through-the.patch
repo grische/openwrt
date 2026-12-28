@@ -176,7 +176,7 @@ new file mode 100644
 index 000000000000..c172351e376b
 --- /dev/null
 +++ b/arch/mips/intel-mips/smp-vmb.c
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,384 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (C) 2009-2015 Lantiq Deutschland GmbH
@@ -325,8 +325,20 @@ index 000000000000..c172351e376b
 +
 +static void __init vmb_smp_setup(void)
 +{
++	unsigned int cca = read_c0_config() & CONF_CM_CMASK;
++	unsigned int limit = VMB_MAX_CPUS;
 +	unsigned int cpu, hwirq;
 +	unsigned int ncpus = 1;
++
++	/*
++	 * The VPEs of one core share its caches and are coherent with
++	 * each other whatever the CCA. A second core is only coherent
++	 * when the kernel runs with a coherent CCA, which this boot
++	 * chain does not yet establish, so stop at the core boundary
++	 * rather than bring up CPUs the kernel cannot share memory with.
++	 */
++	if (cca != 4 && cca != 5)
++		limit = VMB_VPES_PER_CORE;
 +
 +	/*
 +	 * CPU 0 is the VPE this code runs on. The mailbox ABI numbers slots
@@ -339,7 +351,7 @@ index 000000000000..c172351e376b
 +	__cpu_number_map[0] = 0;
 +	__cpu_logical_map[0] = 0;
 +
-+	for (cpu = 1; cpu < min_t(unsigned int, VMB_MAX_CPUS, NR_CPUS); cpu++) {
++	for (cpu = 1; cpu < min_t(unsigned int, limit, NR_CPUS); cpu++) {
 +		if (!vmb_cpu_parked(cpu)) {
 +			pr_warn("CPU%u: no boot loader waiting (status 0x%08x)\n",
 +				cpu, READ_ONCE(vmb_mailbox[cpu].fw.status));
