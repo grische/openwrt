@@ -21,10 +21,10 @@ board_config_update
 case "$(board_name)" in
 netgear,d7000v2)
 	#
-	# The four front-panel jacks are DSA user ports lan1..lan4. The WAN
-	# jack is wired to the second switch macro and is not in the device
-	# tree yet, so every port ships as LAN and a WAN uplink is a runtime
-	# nomination, as on the AVM boards without a WAN jack.
+	# The four case jacks are DSA user ports lan1..lan4. lan4 is the
+	# second switch macro's external port, which the vendor firmware
+	# offers as an Ethernet WAN; DSL is the WAN on this board, so every
+	# jack ships as LAN and a WAN uplink is a runtime nomination.
 	#
 	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
 

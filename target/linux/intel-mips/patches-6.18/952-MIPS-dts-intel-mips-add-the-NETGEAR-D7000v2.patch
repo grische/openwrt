@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,446 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NETGEAR D7000v2 (GRX350). Built by Foxconn on the Intel EASY350 ANYWAN
@@ -272,10 +272,12 @@
 + * same SoC facts as the AVM boards (the firmware address registers and
 + * reset lines are properties of the switch, not the board).
 + *
-+ * The vendor device tree drives a fifth internal GPHY for the Ethernet
-+ * WAN socket (switch port 1, reset bit 31), but its firmware address
-+ * register and reset status bit are not in the GPL drop, so that port
-+ * is left undescribed for now. DSL is the WAN on this board.
++ * Only three of the four case jacks are on this macro: LAN1 is port 2,
++ * LAN2 is port 3 and LAN3 is port 5. Port 4 and its PHY exist on the
++ * die but are not wired to any jack on this board, so they are not
++ * described; the vendor device tree lists port 4 only because it
++ * copies the Anywan reference design. The fourth jack is the WAN
++ * macro's external port below.
 + */
 +&gswl {
 +	status = "okay";
@@ -309,6 +311,19 @@
 +			resets = <&rcu_reset0 25 25>;
 +			reset-names = "gphy";
 +		};
++
++		/*
++		 * The fifth integrated PHY, which carries the fourth case
++		 * jack. On this die request bit 31 is that core's own reset
++		 * line and not a group master reset. Its status is reported
++		 * in bit 30; bit 31 of the status register belongs to the
++		 * watchdog instead.
++		 */
++		gphy@f9a {
++			reg = <0xf9a>;
++			resets = <&rcu_reset0 31 30>;
++			reset-names = "gphy";
++		};
 +	};
 +
 +	mdio {
@@ -327,13 +342,7 @@
 +			reg = <0x03>;
 +		};
 +
-+		gphy_lan3: ethernet-phy@4 {
-+			compatible = "ethernet-phy-idd565.a409",
-+				     "ethernet-phy-ieee802.3-c22";
-+			reg = <0x04>;
-+		};
-+
-+		gphy_lan4: ethernet-phy@5 {
++		gphy_lan3: ethernet-phy@5 {
 +			compatible = "ethernet-phy-idd565.a409",
 +				     "ethernet-phy-ieee802.3-c22";
 +			reg = <0x05>;
@@ -341,9 +350,8 @@
 +	};
 +
 +	/*
-+	 * LAN-N is switch port N+1: the vendor eth node maps lan1 to
-+	 * port 2 through lan4 to port 5, the opposite order to the AVM
-+	 * boards.
++	 * The three jacks on this macro, measured by cable: LAN1 is
++	 * port 2, LAN2 is port 3 and LAN3 is port 5.
 +	 */
 +	ports {
 +		port@2 {
@@ -360,20 +368,52 @@
 +			phy-handle = <&gphy_lan2>;
 +		};
 +
-+		port@4 {
-+			reg = <4>;
++		port@5 {
++			reg = <5>;
 +			label = "lan3";
 +			phy-mode = "internal";
 +			phy-handle = <&gphy_lan3>;
 +		};
++	};
++};
 +
-+		port@5 {
-+			reg = <5>;
++/*
++ * The WAN switch macro carries the fourth case jack, labelled LAN4
++ * like the other three. The vendor firmware offers it as either a LAN
++ * port or an Ethernet WAN; DSL is the WAN on this board, so the jack
++ * serves as a plain LAN port here.
++ */
++&gswr {
++	status = "okay";
++
++	/*
++	 * The address on the bus is 1, which is the number of the
++	 * register slot the external port's PHY address is written
++	 * into. It has nothing to do with the port's own number.
++	 */
++	mdio {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		gphy_lan4: ethernet-phy@1 {
++			compatible = "ethernet-phy-idd565.a409",
++				     "ethernet-phy-ieee802.3-c22";
++			reg = <0x01>;
++		};
++	};
++
++	ports {
++		port@f {
++			reg = <15>;
 +			label = "lan4";
 +			phy-mode = "internal";
 +			phy-handle = <&gphy_lan4>;
 +		};
 +	};
++};
++
++&conduit_wan {
++	status = "okay";
 +};
 +
 +&cbm {
