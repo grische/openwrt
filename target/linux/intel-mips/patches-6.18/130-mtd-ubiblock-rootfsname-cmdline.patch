@@ -1,0 +1,112 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: ubi: block: select root filesystem volume with rootfsname=
+
+The boot loader on NETGEAR xRX500 devices keeps two firmware banks
+(rootfsA/rootfsB, kernelA/kernelB) and names the active rootfs volume
+as rootfsname=rootfsA or rootfsname=rootfsB. Honour that: when
+rootfsname= is given, it replaces "rootfs" as the volume name the
+auto-ubiblock and ROOT_DEV logic look for.
+
+The name is taken from the kernel command line, or failing that from
+the boot loader arguments the platform code preserves in the /chosen
+"bootloader-args" property.
+
+Applies on top of the generic 491/493 ubiblock-rootfs patches.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/mtd/ubi/block.c
++++ b/drivers/mtd/ubi/block.c
+@@ -42,6 +42,7 @@
+ #include <linux/idr.h>
+ #include <asm/div64.h>
+ #include <linux/root_dev.h>
++#include <linux/of.h>
+
+ #include "ubi-media.h"
+ #include "ubi.h"
+@@ -168,6 +169,66 @@ MODULE_PARM_DESC(block, "Attach block de
+ 			"Using both UBI device number and UBI volume number:\n"
+ 			"ubi.block=0,0\n");
+
++/*
++ * "rootfsname=<volume>" names the UBI volume holding the root filesystem,
++ * for boot loaders that pass the active bank to the kernel. When set it
++ * replaces "rootfs" as the volume name the auto-ubiblock and ROOT_DEV
++ * logic look for.
++ */
++static char *ubiblock_root_volname;
++
++static int __init ubiblock_root_volname_setup(char *str)
++{
++	ubiblock_root_volname = str;
++	return 1;
++}
++__setup("rootfsname=", ubiblock_root_volname_setup);
++
++/*
++ * The boot loader's arguments, preserved by the platform code in the
++ * "bootloader-args" property of /chosen, may also carry rootfsname=.
++ */
++static void ubiblock_root_volname_from_chosen(void)
++{
++	static char volname[UBI_VOL_NAME_MAX + 1];
++	const char *args, *p;
++	size_t len;
++
++	if (!of_chosen ||
++	    of_property_read_string(of_chosen, "bootloader-args", &args))
++		return;
++
++	for (p = args; (p = strstr(p, "rootfsname=")); p++) {
++		if (p != args && p[-1] != ' ')
++			continue;
++
++		p += strlen("rootfsname=");
++		len = strcspn(p, " ");
++		if (!len || len > UBI_VOL_NAME_MAX)
++			return;
++
++		memcpy(volname, p, len);
++		volname[len] = '\0';
++		ubiblock_root_volname = volname;
++		return;
++	}
++}
++
++static bool ubiblock_vol_is_rootfs(const char *name)
++{
++	static bool chosen_checked;
++
++	if (!ubiblock_root_volname && !chosen_checked) {
++		chosen_checked = true;
++		ubiblock_root_volname_from_chosen();
++	}
++
++	if (ubiblock_root_volname)
++		return !strcmp(name, ubiblock_root_volname);
++
++	return !strcmp(name, "rootfs");
++}
++
+ static struct ubiblock *find_dev_nolock(int ubi_num, int vol_id)
+ {
+ 	struct ubiblock *dev;
+@@ -433,7 +489,7 @@ int ubiblock_create(struct ubi_volume_in
+ 		 dev->ubi_num, dev->vol_id, vi->name);
+ 	mutex_unlock(&devices_mutex);
+
+-	if (!strcmp(vi->name, "rootfs") &&
++	if (ubiblock_vol_is_rootfs(vi->name) &&
+ 	    IS_ENABLED(CONFIG_MTD_ROOTFS_ROOT_DEV) &&
+ 	    ROOT_DEV == 0) {
+ 		pr_notice("ubiblock: device ubiblock%d_%d (%s) set to be root filesystem\n",
+@@ -602,7 +658,7 @@ static void ubiblock_create_auto_rootfs(
+ 	int ret, is_ubifs;
+ 	struct ubi_volume_desc *desc;
+
+-	if (strcmp(vi->name, "rootfs") &&
++	if (!ubiblock_vol_is_rootfs(vi->name) &&
+ 	    strcmp(vi->name, "fit"))
+ 		return;
+
