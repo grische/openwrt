@@ -30,7 +30,7 @@
 +	};
 +
 +	chosen {
-+		bootargs = "earlycon=lantiq,0x16600000 clk_ignore_unused ignore_loglevel netconsole=6665@192.168.1.1/lan1,6666@192.168.1.2/;6665@192.168.1.1/lan2,6666@192.168.1.2/;6665@192.168.1.1/lan3,6666@192.168.1.2/;6665@192.168.1.1/lan4,6666@192.168.1.2/";
++		bootargs = "earlycon=lantiq,0x16600000";
 +		stdout-path = "serial0:115200n8";
 +	};
 +
