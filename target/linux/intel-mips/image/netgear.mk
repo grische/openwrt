@@ -2,17 +2,23 @@
 #
 # Image rules for the NETGEAR (Foxconn) boards on the xRX500 SoCs.
 #
-# Same EVA-era SoC, different boot loader: these boards run a DNI U-Boot
-# which boots a plain uImage with bootm, so Device/Default's
-# kernel-bin | append-dtb | lzma | uImage lzma chain is right as it
-# stands and there is no preamble/EVA packing here.
+# Same EVA-era SoC, different boot loader: these boards run a DNI
+# U-Boot which boots a plain uImage with bootm, with no preamble or
+# EVA packing.
 #
-# Same file-scope value as seale.mk and for the same reason: the EVA
-# load address is an SoC property (see the comment there).
-KERNEL_LOADADDR := 0x80500000
-KERNEL_ENTRY := 0x80500000
+# The load address is not the EVA one. This U-Boot's bootm memmoves
+# the image from its staging buffer to the load address through the
+# cache and jumps without flushing, so a kernel loaded at a cached
+# address starts from stale memory and resets at the jump. Vendor
+# images load at an uncached address for the same reason. Enter in
+# KSEG1; the lzma-loader flushes the caches before anything runs
+# cached.
+KERNEL_LOADADDR := 0xa3000000
+KERNEL_ENTRY := 0xa3000000
 
 define Device/netgear_d7000-v2
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+  KERNEL_INITRAMFS := $$(KERNEL)
   DEVICE_VENDOR := NETGEAR
   DEVICE_MODEL := D7000
   DEVICE_VARIANT := v2
