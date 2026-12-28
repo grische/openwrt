@@ -1,0 +1,17 @@
+#!/bin/sh
+# The NETGEAR D7000v2 keeps a redundant U-Boot environment in the
+# ubootconfigA/ubootconfigB partitions: CRC32 + flags byte + data,
+# 0x4000 bytes within a 0x40000 partition, 0x20000 erase blocks.
+. /lib/functions.sh
+
+case "$(board_name)" in
+netgear,d7000-v2)
+	a=$(find_mtd_index ubootconfigA)
+	b=$(find_mtd_index ubootconfigB)
+	[ -n "$a" ] && [ -n "$b" ] && cat > /etc/fw_env.config <<-EOT
+	/dev/mtd$a 0x0 0x4000 0x20000
+	/dev/mtd$b 0x0 0x4000 0x20000
+	EOT
+	;;
+esac
+exit 0

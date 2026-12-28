@@ -24,13 +24,15 @@ define Device/netgear_d7000-v2
   DEVICE_VARIANT := v2
   SOC := xrx500
   DEVICE_DTS := netgear_d7000v2
-  # Bring-up phase: the ramboot initramfs uImage is the deliverable.
-  # The flashable image is a NETGEAR .chk (mkchkimg) into the system_sw
-  # partition and is not wired up yet, so the default sysupgrade.bin is
-  # not installable on this board.
+  # The factory image is a NETGEAR .chk (make_chk.py around a
+  # mkimage -T multi fullimage) installed through the vendor web UI;
+  # it is not wired into the build yet. sysupgrade works from a
+  # running OpenWrt: it rewrites the active bank's kernel/rootfs UBI
+  # volumes in place.
   DEFAULT := n
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
   DEVICE_PACKAGES := kmod-dsa-lantiq-gswip-xrx500 xrx500-phy11g-firmware \
-	kmod-vrx320-ep kmod-vrx320-tc-ptm kmod-ltq-vdsl-vr10 \
-	ltq-vdsl-vr10-app dsl-vr10-firmware-xdsl
+	uboot-envtools
 endef
 TARGET_DEVICES += netgear_d7000-v2

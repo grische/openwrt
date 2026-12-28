@@ -19,6 +19,39 @@
 board_config_update
 
 case "$(board_name)" in
+netgear,d7000v2)
+	#
+	# The four front-panel jacks are DSA user ports lan1..lan4. The WAN
+	# jack is wired to the second switch macro and is not in the device
+	# tree yet, so every port ships as LAN and a WAN uplink is a runtime
+	# nomination, as on the AVM boards without a WAN jack.
+	#
+	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+
+	#
+	# The unit MAC. U-Boot passes its ethaddr variable on the kernel
+	# command line, and with no kernel reader for the NETGEAR board_data
+	# partition that is the only per-unit source available. The command
+	# line is preferred over reading the environment back from flash:
+	# the boot selector rewrites update_chk in the saved environment
+	# before booting, so the flash copy describes the next boot, not
+	# this one. ethaddr itself is stable, but one mechanism is enough.
+	#
+	ethaddr=$({ tr -d "\\0" < /sys/firmware/devicetree/base/chosen/bootloader-args 2>/dev/null; cat /proc/cmdline; } | sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' | head -n1)
+	case "$ethaddr" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+		ucidef_set_network_device_mac lan1 "$ethaddr"
+		ucidef_set_network_device_mac lan2 "$ethaddr"
+		ucidef_set_network_device_mac lan3 "$ethaddr"
+		ucidef_set_network_device_mac lan4 "$ethaddr"
+		ucidef_set_interface_macaddr "lan" "$ethaddr"
+		ucidef_set_label_macaddr "$ethaddr"
+		;;
+	esac
+
+	# No wlan entries: the radios are Lantiq WAVE parts with no OpenWrt
+	# driver, as on the 7590 AX.
+	;;
 avm,fritz7560)
 	#
 	# All four front-panel jacks ship as LAN. This board has no WAN
