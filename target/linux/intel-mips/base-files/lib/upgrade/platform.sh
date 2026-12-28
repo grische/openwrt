@@ -200,10 +200,13 @@ platform_do_upgrade() {
 		# on the kernel command line or in the preserved
 		# /chosen/bootloader-args property.
 		local rootfsname bank
+		# sed reads the property's terminating NUL as part of the
+		# line and matches across it, so the property needs no
+		# cleanup first; everything used here is in the ramfs.
 		rootfsname="$(sed -n 's/.*rootfsname=\(rootfs[AB]\).*/\1/p' /proc/cmdline)"
-		[ -n "$rootfsname" ] || rootfsname="$(tr -d '\0' \
-			< /sys/firmware/devicetree/base/chosen/bootloader-args 2>/dev/null | \
-			sed -n 's/.*rootfsname=\(rootfs[AB]\).*/\1/p')"
+		[ -n "$rootfsname" ] || rootfsname="$(sed -n \
+			's/.*rootfsname=\(rootfs[AB]\).*/\1/p' \
+			/sys/firmware/devicetree/base/chosen/bootloader-args 2>/dev/null)"
 		bank="${rootfsname#rootfs}"
 		case "$bank" in
 		A|B) ;;
