@@ -8,17 +8,23 @@ two more times, whenever dw_pcie_wait_for_link() fails. The retry was
 added for a link that stays in Polling.Compliance, which
 dw_pcie_wait_for_link() reports as -EIO.
 
-dw_pcie_wait_for_link() returns -ENODEV when the LTSSM is still in
-Detect after the full wait, which means that no device answered
-receiver detection. A PERST# cycle does not change that, so the two
-extra attempts cost time without any chance of a link. Each attempt
-waits 900 ms for the link in addition to the reset interval, which is
-100 ms by default. A root complex with no device behind it therefore
-spends about 3 s in probe and again in resume, where it spent about
-1 s before the retry was added.
+dw_pcie_wait_for_link() returns -ENODEV when it finds the LTSSM in
+Detect at the end of its wait, and it takes that state to mean that no
+device is present. The two extra attempts then triple the time that
+the port needs to fail. Each attempt waits 900 ms for the link in
+addition to the reset interval, which is 100 ms by default, so the
+probe of a root complex with no device behind it takes about 3 s where
+it took about 1 s before the retry was added. Such a port fails its
+probe and is never resumed, so the delay occurs in resume only when a
+device that was present at probe is not detected again.
 
 End the loop after the first attempt when dw_pcie_wait_for_link()
-returns -ENODEV. The -EIO and -ETIMEDOUT results are retried as before.
+returns -ENODEV. The LTSSM state is sampled once, so a device that is
+present and has fallen back to Detect while its training fails is not
+retried either, as it was not before the retry was added. The -EIO and
+-ETIMEDOUT results are retried as before.
+
+Fixes: edbf5569bc24 ("PCI: dwc: intel-gw: retry link training after a PERST# cycle")
 
 diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
 index ff0c93fda988..c4c3c666139e 100644
