@@ -1,27 +1,44 @@
 From: David Woodhouse <dwmw2@infradead.org>
-Subject: mtd: rawnand: lantiq-xrx500: disallow subpage writes
+Subject: mtd: rawnand: lantiq-xrx500: disallow subpage writes under software ECC
 
-The vendor boot loader on these SoCs reads and writes UBI with a
-2048-byte VID header offset. With subpage writes advertised, Linux
-UBI defaults to placing VID headers at offset 512, which creates
-volumes the boot loader cannot read and refuses to attach the
-existing flash layout without a manual vid_hdr_offset override.
+The NETGEAR boot loader on these SoCs reads and writes UBI with the VID
+header at offset 2048. With subpage writes advertised, Linux UBI
+defaults to placing VID headers at offset 512, creating volumes that
+boot loader cannot read, and refuses to attach the existing flash
+layout without a manual vid_hdr_offset override.
 
+The AVM boards have the opposite constraint: their EVA boot loader
+writes UBI with the VID header inside the first subpage (512 on the
+7560, 1024 on the others), so UBI attach on those depends on subpage
+writes staying available.
+
+The two layouts track the ECC mode: the NETGEAR boards use software
+BCH, the AVM boards use the chips on-die ECC. Set NAND_NO_SUBPAGE_WRITE
+in the attach_chip hook, and only when the chip resolved to a software
+ECC engine.
+
+Reported-by: Grische <github@grische.xyz>
 Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+
 ---
 --- a/drivers/mtd/nand/raw/lantiq-xrx500-nand.c
 +++ b/drivers/mtd/nand/raw/lantiq-xrx500-nand.c
-@@ -408,6 +408,13 @@ static int xrx500_nand_probe(struct plat
- 	nand_set_flash_node(&host->chip, chip_np);
- 	nand_set_controller_data(&host->chip, host);
+@@ -227,6 +227,18 @@ static int xrx500_nand_attach_chip(struct nand_chip *chip)
+ {
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
  
 +	/*
-+	 * The boot loader reads and writes UBI with a 2048-byte VID
-+	 * header offset. Subpage writes would make Linux UBI place VID
-+	 * headers at offset 512, which the boot loader cannot read.
++	 * The NETGEAR boot loader reads and writes UBI with the VID
++	 * header at offset 2048. Subpage writes would make Linux UBI
++	 * place VID headers at offset 512, which that boot loader
++	 * cannot read. The NETGEAR boards use software BCH ECC. The
++	 * AVM boards use on-die ECC and an EVA boot loader whose UBI
++	 * layout puts the VID header inside the first subpage, so
++	 * they need subpage writes to stay available.
 +	 */
-+	host->chip.options |= NAND_NO_SUBPAGE_WRITE;
++	if (chip->ecc.engine_type == NAND_ECC_ENGINE_TYPE_SOFT)
++		chip->options |= NAND_NO_SUBPAGE_WRITE;
 +
- 	mtd = nand_to_mtd(&host->chip);
- 	mtd->dev.parent = dev;
- 
+ 	/*
+ 	 * Leave chip->ecc.engine_type alone: the chip DT node declares
+ 	 * nand-ecc-engine = "on-die" for the MX30LF1GE8AB. We only install
