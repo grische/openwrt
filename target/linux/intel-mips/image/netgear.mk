@@ -13,10 +13,13 @@
 # images load at an uncached address for the same reason. Enter in
 # KSEG1; the lzma-loader flushes the caches before anything runs
 # cached.
-KERNEL_LOADADDR := 0xa3000000
-KERNEL_ENTRY := 0xa3000000
+# Per-device: all image .mk files are read before any device is
+# evaluated, so a file-scope assignment here would override the AVM
+# boards' load address too.
 
 define Device/netgear_d7000-v2
+  KERNEL_LOADADDR := 0xa3000000
+  KERNEL_ENTRY := 0xa3000000
   KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
   KERNEL_INITRAMFS := $$(KERNEL)
   DEVICE_VENDOR := NETGEAR

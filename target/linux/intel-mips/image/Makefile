@@ -133,6 +133,20 @@ endef
 # recipe that exists and is right for a new device added here.
 define Device/AVM
   DEVICE_VENDOR := AVM
+  # There is no target-wide default to inherit, and the generic MIPS
+  # value is wrong for this family under EVA in any case. The kernel's
+  # arch/mips/intel-mips/Platform sets
+  #   load-$(CONFIG_INTEL_MIPS) = 0xffffffff80500000   (CONFIG_EVA=y path)
+  # CONFIG_INTEL_MIPS in v6.18 selects CPU_MIPS32_3_5_EVA which selects
+  # EVA, so the EVA branch is taken. The 64-bit sign-extended form
+  # truncates to 0x80500000 in OpenWrt's 32-bit KERNEL_LOADADDR makefile
+  # variable: the canonical PHYS_OFFSET 0x20000000 + 0x500000, in KSEG0.
+  # The address is an SoC property shared by GRX350 and GRX550, but it
+  # is set per device rather than at file scope: every image .mk file
+  # is read before any device is evaluated, so file-scope assignments
+  # leak across vendor files in include order.
+  KERNEL_LOADADDR := 0x80500000
+  KERNEL_ENTRY := 0x80500000
   KERNEL := kernel-bin | append-dtb | avm-preamble | eva-single-kernel
   KERNEL_INITRAMFS := $$(KERNEL)
 endef
