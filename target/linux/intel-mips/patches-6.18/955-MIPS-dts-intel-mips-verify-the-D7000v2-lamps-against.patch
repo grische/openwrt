@@ -1,0 +1,197 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: MIPS: dts: intel-mips: verify the D7000v2 lamps against the panel
+
+The D7000v2's LED lines came from the vendor's gpio_drv.h, with
+the vendor's colour names. Driving each line on the bench, one at a
+time, shows every lamp is white, not green; the vendor's "green"
+names describe some other board. The power and internet lamps each
+have a second, amber element, which the vendor sources and the device tree
+already had right.
+
+The vendor's abLedArray table also lists the four LAN lamps, which are software GPIOs
+rather than PHY-driven: each lamp has a white element for a gigabit
+link (GPIO_GIGA_LANn) and an amber one for 10/100 (GPIO_FE_LANn)
+behind one light pipe. Driving both at once blends to a brighter
+amber, so the board support lights one at a time by link speed.
+
+The wifi on/off button is on the second bank's line 1, found by
+sampling the bank input registers while the button was held; the
+vendor table does not list buttons. It reports KEY_RFKILL.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
++++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
+@@ -24,6 +24,12 @@
+ 		led-failsafe = &led_power_amber;
+ 		led-running = &led_power;
+ 		led-upgrade = &led_power_amber;
++
++		/*
++		 * Picked up by 01_leds, which hands the lamp to the wlan
++		 * trigger. Inert until the WAVE radios have a driver.
++		 */
++		led-wifi = &led_wifi;
+ 	};
+ 
+ 	chosen {
+@@ -115,13 +121,26 @@
+ 			linux,code = <KEY_WPS_BUTTON>;
+ 			gpios = <&gpio0 30 GPIO_ACTIVE_LOW>;
+ 		};
++
++		/*
++		 * The wifi on/off button by the wifi lamp. The line was
++		 * found by sampling the bank input registers while the
++		 * button was held; the vendor table does not list it.
++		 */
++		button-wifi {
++			label = "wifi";
++			linux,code = <KEY_RFKILL>;
++			gpios = <&gpio1 1 GPIO_ACTIVE_LOW>;
++		};
+ 	};
+ 
+ 	/*
+-	 * Plain GPIO lamps, all active low. Lines and names from the
+-	 * vendor GPL drop's gpio_drv.h (GPIO_POWER_GREEN_LED and
+-	 * friends); the SSO LED controller is unused on this board.
+-	 * Lines 32 and up sit in the second bank.
++	 * Plain GPIO lamps, all active low. Lines from the vendor's
++	 * abLedArray table; every assignment below has been verified
++	 * against the panel, one lamp at a time. The vendor names say
++	 * green but the lamps are white; the power and internet lamps
++	 * have a second, amber element. The SSO LED controller is
++	 * unused on this board. Lines 32 and up sit in the second bank.
+ 	 */
+ 	leds {
+ 		compatible = "gpio-leds";
+@@ -132,7 +151,7 @@
+ 		 * mid-boot would read as a failed boot.
+ 		 */
+ 		led_power: led-0 {
+-			label = "green:power";
++			label = "white:power";
+ 			gpios = <&gpio1 2 GPIO_ACTIVE_LOW>;
+ 			default-state = "on";
+ 		};
+@@ -144,13 +163,13 @@
+ 		};
+ 
+ 		led-2 {
+-			label = "green:dsl";
++			label = "white:dsl";
+ 			gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		led-3 {
+-			label = "green:internet";
++			label = "white:internet";
+ 			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+@@ -162,41 +181,96 @@
+ 		};
+ 
+ 		led-5 {
+-			label = "green:wlan2g";
++			label = "white:wlan2g";
+ 			gpios = <&gpio0 28 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		led-6 {
+-			label = "green:wlan5g";
++			label = "white:wlan5g";
+ 			gpios = <&gpio0 29 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		led-7 {
+-			label = "green:wps";
++			label = "white:wps";
+ 			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		/* The lamp behind the wifi on/off button. */
+-		led-8 {
+-			label = "green:wifi";
++		led_wifi: led-8 {
++			label = "white:wifi";
+ 			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		led-9 {
+-			label = "green:usb1";
++			label = "white:usb1";
+ 			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
+ 
+ 		led-10 {
+-			label = "green:usb2";
++			label = "white:usb2";
+ 			gpios = <&gpio0 31 GPIO_ACTIVE_LOW>;
+ 			default-state = "off";
+ 		};
++
++		/*
++		 * Each LAN lamp has two elements behind one light pipe:
++		 * white for a gigabit link (the vendor's GPIO_GIGA_LANn)
++		 * and amber for 10/100 (GPIO_FE_LANn). Driving both
++		 * blends to a brighter amber, so the triggers in
++		 * 01_leds light one at a time by link speed.
++		 */
++		led-11 {
++			label = "white:lan1";
++			gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-12 {
++			label = "amber:lan1";
++			gpios = <&gpio0 11 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-13 {
++			label = "white:lan2";
++			gpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-14 {
++			label = "amber:lan2";
++			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-15 {
++			label = "white:lan3";
++			gpios = <&gpio1 4 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-16 {
++			label = "amber:lan3";
++			gpios = <&gpio1 3 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-17 {
++			label = "white:lan4";
++			gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
++
++		led-18 {
++			label = "amber:lan4";
++			gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
++			default-state = "off";
++		};
+ 	};
+ };
+ 

@@ -59,6 +59,36 @@ led_wifi="$(get_dt_led wifi)"
 [ -n "$led_wifi" ] && ucidef_set_led_wlan "wifi" "wifi" "$led_wifi" "phy0tpt"
 
 case "$(board_name)" in
+netgear,d7000-v2)
+	#
+	# Each LAN lamp has a white element for a gigabit link and an
+	# amber one for 10/100 behind the same light pipe; lighting both
+	# blends to a brighter amber, so each netdev trigger takes the
+	# link speeds that belong to its element. The names track the
+	# label properties in netgear_d7000v2.dts.
+	#
+	for n in 1 2 3 4; do
+		ucidef_set_led_netdev "lan${n}w" "LAN${n} 1G" "white:lan$n" "lan$n" "link_1000"
+		ucidef_set_led_netdev "lan${n}a" "LAN${n} 10/100" "amber:lan$n" "lan$n" "link_10 link_100"
+	done
+
+	#
+	# The DSL lamp follows dsl0's carrier, which the TC driver
+	# raises at showtime. tx/rx added so the lamp also flickers
+	# with traffic, as the vendor firmware's did.
+	#
+	ucidef_set_led_netdev "dsl" "DSL" "white:dsl" "dsl0" "link tx rx"
+
+	#
+	# The white Internet lamp follows the wan interface. No wan
+	# interface ships in the default config, DSL WAN being a
+	# runtime nomination, so the mapping is inert until one is
+	# created, as on the AVM boards. The amber element is left to
+	# runtime configuration; the vendor used it for "connected but
+	# not authenticated".
+	#
+	ucidef_set_led_netdev "wan" "WAN" "white:internet" "wan"
+	;;
 avm,fritz7560)
 	#
 	# The "Fon" LED follows the wan interface. The panel has no
