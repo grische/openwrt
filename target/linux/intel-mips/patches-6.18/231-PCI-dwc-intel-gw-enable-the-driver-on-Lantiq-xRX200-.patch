@@ -1,0 +1,62 @@
+From ef8e8a0efeac9c34431ab7cddccea0c0185e9fa5 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Sun, 3 Jan 2021 04:21:30 +0100
+Subject: [PATCH 28/39] PCI: dwc/intel-gw: enable the driver on Lantiq xRX200
+ and xRX300 SoCs
+
+Lantiq xRX200 and xRX300 SoCs have an older variant of the Intel GW PCIe
+IP core. Enable support for this older core with own compatible strings
+and allow building the driver on that SoC architecture.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit b852381610a6926f506e717ef0b7f97e12385b7f)
+---
+ drivers/pci/controller/dwc/Kconfig         | 12 ++++++------
+ drivers/pci/controller/dwc/pcie-intel-gw.c |  4 +++-
+ 2 files changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
+index a9ad137248e..18247bcfadd 100644
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -174,16 +174,16 @@ config PCIE_HISI_STB
+ 	  Say Y here if you want PCIe controller support on HiSilicon STB SoCs
+ 
+ config PCIE_INTEL_GW
+-	bool "Intel Gateway PCIe controller "
+-	depends on OF && (X86 || COMPILE_TEST)
++	bool "Intel/Lantiq Gateway PCIe host controller support"
++	depends on OF && (X86 || MIPS || COMPILE_TEST)
+ 	depends on PCI_MSI
+ 	select PCIE_DW_HOST
+ 	select REGMAP_MMIO
+ 	help
+-	  Say 'Y' here to enable PCIe Host controller support on Intel
+-	  Gateway SoCs.
+-	  The PCIe controller uses the DesignWare core plus Intel-specific
+-	  hardware wrappers.
++	  Say 'Y' here to enable PCIe Host controller support on Intel and
++	  Lantiq Gateway SoCs.
++	  The PCIe controller uses the DesignWare core plus Intel and Lantiq
++	  specific hardware wrappers.
+ 
+ config PCIE_KEEMBAY
+ 	bool
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index a0b850f56d7..7a57c9af7d6 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -628,7 +628,9 @@ static const struct dev_pm_ops intel_pcie_pm_ops = {
+ };
+ 
+ static const struct of_device_id of_intel_pcie_match[] = {
+-	{ .compatible = "intel,lgm-pcie" },
++	{ .compatible = "intel,lgm-pcie", .data = &pcie_data },
++	{ .compatible = "lantiq,xrx200-pcie", .data = &lantiq_pcie_data },
++	{ .compatible = "lantiq,xrx300-pcie", .data = &lantiq_pcie_data },
+ 	{}
+ };
+ 
+-- 
+2.56.1
+

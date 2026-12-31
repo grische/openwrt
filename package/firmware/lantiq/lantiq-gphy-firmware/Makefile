@@ -11,7 +11,7 @@ include $(INCLUDE_DIR)/package.mk
 define Package/lantiq-gphy-firmware-defaults
   SECTION:=firmware
   CATEGORY:=Firmware
-  DEPENDS:=@TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy
+  DEPENDS:=@TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy||TARGET_intel_mips_xrx200
   DEFAULT:=n
   TITLE:=$(1)
 endef

@@ -1,0 +1,24 @@
+MIPS: kexec: don't treat the UHI -2 marker as an argc
+
+With UHI_BOOT, uhi_machine_kexec_prepare() sets kexec_args[0] to -2.
+machine_kexec_print_args() casts that into an unsigned long argc of
+4294967294 and walks kexec_argv[] far beyond its four entries,
+dereferencing code bytes as strings and taking a fatal paging
+exception in the middle of machine_kexec(). Keep argc signed so the
+print loop does not run for UHI boots.
+
+--- a/arch/mips/kernel/machine_kexec.c
++++ b/arch/mips/kernel/machine_kexec.c
+@@ -31,10 +31,10 @@ void (*_machine_crash_shutdown)(struct p
+
+ static void machine_kexec_print_args(void)
+ {
+-	unsigned long argc = (int)kexec_args[0];
++	int argc = (int)kexec_args[0];
+ 	int i;
+
+-	pr_info("kexec_args[0] (argc): %lu\n", argc);
++	pr_info("kexec_args[0] (argc): %d\n", argc);
+ 	pr_info("kexec_args[1] (argv): %p\n", (void *)kexec_args[1]);
+ 	pr_info("kexec_args[2] (env ): %p\n", (void *)kexec_args[2]);
+ 	pr_info("kexec_args[3] (desc): %p\n", (void *)kexec_args[3]);

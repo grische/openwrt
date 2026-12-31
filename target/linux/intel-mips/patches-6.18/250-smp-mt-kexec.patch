@@ -1,0 +1,60 @@
+MIPS: smp-mt: allow kexec by halting the non-boot VPE
+
+machine_kexec_prepare() refuses to load an image on SMP unless the
+platform smp ops provide kexec_nonboot_cpu, so kexec_load() fails with
+EINVAL on VPE-SMP systems.
+
+The generic kexec_nonboot_cpu_jump helper is not usable here: it parks
+the CPU in relocated_kexec_smp_wait, which jumps into the new kernel's
+entry point once relocation completes. Both VPEs then run the boot
+path concurrently. The new kernel expects the second VPE to be halted,
+as the bootloader leaves it, and restarts it via vsmp_boot_secondary.
+Halt our own TC instead; if the self-halt does not take effect, sleep
+in a wait loop with all interrupt sources masked so this VPE never
+fetches from memory the new kernel reuses.
+
+--- a/arch/mips/kernel/smp-mt.c
++++ b/arch/mips/kernel/smp-mt.c
+@@ -18,6 +18,7 @@
+ #include <asm/cacheflush.h>
+ #include <asm/cpu.h>
+ #include <asm/processor.h>
++#include <asm/kexec.h>
+ #include <asm/hardirq.h>
+ #include <asm/mmu_context.h>
+ #include <asm/time.h>
+@@ -229,6 +230,25 @@ static void vsmp_prepare_cpus(unsigned i
+ 	mips_mt_set_cpuoptions();
+ }
+ 
++#ifdef CONFIG_KEXEC_CORE
++static void vsmp_kexec_nonboot_cpu(void)
++{
++	local_irq_disable();
++	write_c0_status(read_c0_status() & ~(ST0_IM | ST0_IE));
++
++	settc(smp_processor_id());
++	write_tc_c0_tchalt(TCHALT_H);
++
++	/* Self-halt did not take effect; never fetch again. */
++	for (;;)
++		__asm__ __volatile__(
++		"	.set	push		\n"
++		"	.set	mips32r2	\n"
++		"	wait			\n"
++		"	.set	pop		\n");
++}
++#endif
++
+ const struct plat_smp_ops vsmp_smp_ops = {
+ 	.send_ipi_single	= mips_smp_send_ipi_single,
+ 	.send_ipi_mask		= mips_smp_send_ipi_mask,
+@@ -237,4 +256,7 @@ const struct plat_smp_ops vsmp_smp_ops =
+ 	.boot_secondary		= vsmp_boot_secondary,
+ 	.smp_setup		= vsmp_smp_setup,
+ 	.prepare_cpus		= vsmp_prepare_cpus,
++#ifdef CONFIG_KEXEC_CORE
++	.kexec_nonboot_cpu	= vsmp_kexec_nonboot_cpu,
++#endif
+ };
+ 

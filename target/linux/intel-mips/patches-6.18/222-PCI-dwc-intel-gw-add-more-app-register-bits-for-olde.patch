@@ -1,0 +1,57 @@
+From b3e95527bd8e2af6c7a5a79dec411def32d61972 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Sun, 3 Jan 2021 02:57:31 +0100
+Subject: [PATCH 19/39] PCI: dwc/intel-gw: add more app register bits for older
+ Lantiq SoCs
+
+Older Lantiq SoCs have some additional "app" registers. Add #defines for
+them so they can be used when adding support for the IP variant in those
+SoCs.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 013bb1b42a89c62083c1b9c720e150245ee4ef0e)
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-intel-gw.c b/drivers/pci/controller/dwc/pcie-intel-gw.c
+index 8a4d124d66e..9697ec86626 100644
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -27,12 +27,24 @@
+ #define PCIE_APP_CCR				0x10
+ #define PCIE_APP_CCR_LTSSM_ENABLE		BIT(0)
+ 
++/* RC Core Debug Register */
++#define PCIE_APP_RC_DR				0x14
++#define PCIE_APP_RC_DR_DLL_UP			BIT(0)
++
++/* PHY Link Status Register */
++#define PCIE_APP_PHY_SR				0x18
++#define PCIE_APP_PHY_SR_PHY_LINK_UP		BIT(0)
++
+ #define PCIE_APP_MSG_CR				0x30
+ #define PCIE_APP_MSG_XMT_PM_TURNOFF		BIT(0)
+ 
+ #define PCIE_APP_PMC				0x44
+ #define PCIE_APP_PMC_IN_L2			BIT(20)
+ 
++/* AHB Control Register, fixed bus enumeration exception */
++#define PCIE_APP_AHB_CTRL			0x78
++#define PCIE_APP_AHB_CTRL_BUS_ERROR_SUPPRESS	BIT(0)
++
+ #define PCIE_APP_IRNEN				0xF4
+ #define PCIE_APP_IRNCR				0xF8
+ #define PCIE_APP_IRN_AER_REPORT			BIT(0)
+@@ -49,6 +61,8 @@
+ #define PCIE_APP_IRN_SYS_ERR_RC			BIT(29)
+ #define PCIE_APP_INTX_OFST			12
+ 
++#define PCIE_APP_IRNICR				0xFC
++
+ #define PCIE_APP_IRN_INT \
+ 	(PCIE_APP_IRN_AER_REPORT | PCIE_APP_IRN_PME | \
+ 	PCIE_APP_IRN_RX_VDM_MSG | PCIE_APP_IRN_SYS_ERR_RC | \
+-- 
+2.56.1
+

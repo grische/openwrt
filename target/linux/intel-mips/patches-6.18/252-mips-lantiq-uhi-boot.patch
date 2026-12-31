@@ -1,0 +1,18 @@
+MIPS: lantiq: select UHI_BOOT for kexec DTB handoff
+
+UHI_BOOT only gates uhi_machine_kexec_prepare(), which passes a DTB
+segment loaded by kexec --dtb to the next kernel as a0=-2/a1=dtb.
+Without it the kexec'd kernel finds no device tree: get_fdt() returns
+NULL and plat_mem_setup() panics before the console is up. Normal
+U-Boot boot is unaffected.
+
+--- a/arch/mips/Kconfig
++++ b/arch/mips/Kconfig
+@@ -458,6 +458,7 @@ config LANTIQ
+ 	select IRQ_MIPS_CPU
+ 	select CEVT_R4K
+ 	select CSRC_R4K
+ 	select NO_EXCEPT_FILL
++	select UHI_BOOT
+ 	select SYS_HAS_CPU_MIPS32_R1
+ 	select SYS_HAS_CPU_MIPS32_R2

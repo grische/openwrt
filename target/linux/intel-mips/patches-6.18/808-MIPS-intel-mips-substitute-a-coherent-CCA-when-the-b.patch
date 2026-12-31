@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Date: Thu, 31 Dec 2026 11:00:04 +0000
+Subject: MIPS: intel-mips: substitute a coherent CCA when the boot loader sets
+ none
+
+The AVM boot chain enters the kernel with Config.K0 at CCA 5 and both
+cores and both IOCUs already joined to the CM coherence domain
+(GCR_CL_COHERENCE 0x33). The NETGEAR DNI U-Boot on the D7000v2 does the
+same domain join, and parks all four VPEs in the IBL mailbox, but
+leaves Config.K0 at CCA 3. platform_eva_init propagates the boot CCA
+into every SegCtl field, so the whole kernel ran noncoherent and
+smp-vmb stopped bringing up CPUs at the core boundary.
+
+Substitute CCA 5 when the boot loader left anything other than 4 or 5,
+and write it back to Config.K0 so the SMP code sees the CCA the kernel
+actually runs with. The macro is expanded in both kernel_entry_setup
+and smp_slave_setup, so secondary VPEs get the same treatment. There is
+no ordering hazard with the switch: a coherent CCA behaves coherently
+only once the core is in the coherence domain, and the firmware has
+already joined everything by the time the kernel is entered.
+
+In smp-vmb, mirror core 0's coherence mask into any other core with a
+present CPU before it is released, for a boot loader that parks VPEs
+without doing the join. On the D7000v2 this is a no-op: core 1 is
+already at 0x33.
+
+Tested on the D7000v2: all four VPEs come up ("Brought up 1 node,
+4 CPUs"), load spreads across both cores, and 160 parallel md5sums of
+a 16 MiB tmpfs file from four shells agree. The AVM chain is
+unaffected; its CCA is already coherent so the substitution does not
+trigger.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+ .../asm/mach-intel-mips/kernel-entry-init.h   | 14 ++++++
+ arch/mips/intel-mips/smp-vmb.c                | 49 ++++++++++++++++---
+ 2 files changed, 56 insertions(+), 7 deletions(-)
+
+diff --git a/arch/mips/include/asm/mach-intel-mips/kernel-entry-init.h b/arch/mips/include/asm/mach-intel-mips/kernel-entry-init.h
+index 3e0ef5ec2..172b74799 100644
+--- a/arch/mips/include/asm/mach-intel-mips/kernel-entry-init.h
++++ b/arch/mips/include/asm/mach-intel-mips/kernel-entry-init.h
+@@ -46,6 +46,20 @@
+ 	 */
+ 	mfc0    t1, CP0_CONFIG
+ 	andi    t1, 0x7 /* CCA */
++	/*
++	 * A noncoherent CCA here means the boot loader did not set up
++	 * the coherent one the CM needs for multi-core. Substitute
++	 * CCA 5 (cacheable, coherent, write-back) and write it back to
++	 * Config.K0 so the SMP code sees the CCA the kernel runs with.
++	 */
++	xori    t0, t1, 4
++	sltiu   t0, t0, 2       /* CCA is already 4 or 5 */
++	bnez    t0, platform_eva_init_\@_cca_ok
++	li      t1, 5
++	mfc0    t0, CP0_CONFIG
++	ins     t0, t1, 0, 3
++	mtc0    t0, CP0_CONFIG
++platform_eva_init_\@_cca_ok:
+ 	move    t2, t1
+ 	ins     t2, t1, 16, 3
+ 	/* SegCtl0 */
+diff --git a/arch/mips/intel-mips/smp-vmb.c b/arch/mips/intel-mips/smp-vmb.c
+index 711840bee..0048936f9 100644
+--- a/arch/mips/intel-mips/smp-vmb.c
++++ b/arch/mips/intel-mips/smp-vmb.c
+@@ -11,7 +11,9 @@
+  * than a reset: write where to jump, what stack to use and what to put in $gp
+  * into that CPU's mailbox slot, then ring the doorbell the firmware listens
+  * on. The CPU arrives at smp_bootstrap like any other. Nothing here touches
+- * the Coherence Manager or the CPC.
++ * the CPC. The only Coherence Manager touch is defensive: a core whose
++ * boot loader did not join it to the coherence domain is joined before
++ * it is released.
+  */
+ 
+ #define pr_fmt(fmt) "vmb-smp: " fmt
+@@ -154,9 +156,11 @@ static void __init vmb_smp_setup(void)
+ 	/*
+ 	 * The VPEs of one core share its caches and are coherent with
+ 	 * each other whatever the CCA. A second core is only coherent
+-	 * when the kernel runs with a coherent CCA, which this boot
+-	 * chain does not yet establish, so stop at the core boundary
+-	 * rather than bring up CPUs the kernel cannot share memory with.
++	 * when the kernel runs with a coherent CCA, so stop at the core
++	 * boundary rather than bring up CPUs the kernel cannot share
++	 * memory with. kernel-entry-init substitutes a coherent CCA when
++	 * the boot loader leaves a noncoherent one, so this only trips
++	 * if that substitution is ever removed.
+ 	 */
+ 	if (cca != 4 && cca != 5)
+ 		limit = VMB_VPES_PER_CORE;
+@@ -221,9 +225,9 @@ static void __init vmb_prepare_cpus(unsigned int max_cpus)
+ 	unsigned int cca = read_c0_config() & CONF_CM_CMASK;
+ 
+ 	/*
+-	 * Report the CCA rather than change it: the boot chain establishes
+-	 * coherency before Linux runs, and the vendor kernel only reads it
+-	 * back. 4 is CWBE and 5 is CWB.
++	 * By now the CCA is coherent on every known boot chain, either
++	 * set by the boot loader or substituted at kernel entry. 4 is
++	 * CWBE and 5 is CWB.
+ 	 */
+ 	if (cca == 4 || cca == 5)
+ 		pr_info("CCA %u is coherent, multi-core is fine\n", cca);
+@@ -231,6 +235,37 @@ static void __init vmb_prepare_cpus(unsigned int max_cpus)
+ 		pr_warn("CCA %u is not coherent, multi-core will not work\n",
+ 			cca);
+ 
++	/*
++	 * The boot loaders seen so far join both cores and the IOCUs to
++	 * the coherence domain before Linux runs (GCR_CL_COHERENCE 0x33
++	 * on both the AVM and the NETGEAR chain). Do not rely on it:
++	 * mirror core 0's coherence mask into every other core that has
++	 * a present CPU, before any of them is released.
++	 */
++	if (mips_cm_present()) {
++		u32 mask = read_gcr_cl_coherence();
++		unsigned int cpu;
++
++		for_each_present_cpu(cpu) {
++			unsigned int core = cpu_core(&cpu_data[cpu]);
++			u32 other;
++
++			if (!core || cpu_vpe_id(&cpu_data[cpu]))
++				continue;
++
++			mips_cm_lock_other(0, core, 0,
++					   CM_GCR_Cx_OTHER_BLOCK_LOCAL);
++			other = read_gcr_co_coherence();
++			if (other != mask)
++				write_gcr_co_coherence(mask);
++			mips_cm_unlock_other();
++
++			if (other != mask)
++				pr_info("core %u joined to the coherence domain (was %08x)\n",
++					core, other);
++		}
++	}
++
+ 	if (IS_ENABLED(CONFIG_MIPS_MT))
+ 		mips_mt_set_cpuoptions();
+ }

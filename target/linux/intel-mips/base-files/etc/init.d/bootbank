@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+# Commit the running firmware bank on the NETGEAR dual-bank boards.
+#
+# U-Boot's ubi_init runs check_image$(update_chk): 0 boots bank A and
+# 2 boots bank B, every boot. A freshly written bank gets exactly one
+# trial boot (the updater sets 1 to try B, 3 to try A), and U-Boot
+# immediately re-arms the old committed value. Unless the new firmware
+# commits itself by writing the matching value, the next boot falls
+# back to the previous bank.
+#
+# This runs late so that a bank is only committed once it has brought
+# the system far enough up for the user to get back in.
+START=99
+
+boot() {
+	. /lib/functions.sh
+
+	case "$(board_name)" in
+	netgear,d7000-v2) ;;
+	*) return 0 ;;
+	esac
+
+	local rootfsname want cur
+	rootfsname="$(sed -n 's/.*rootfsname=\(rootfs[AB]\).*/\1/p' /proc/cmdline)"
+	[ -n "$rootfsname" ] || rootfsname="$(tr -d '\0' \
+		< /sys/firmware/devicetree/base/chosen/bootloader-args 2>/dev/null | \
+		sed -n 's/.*rootfsname=\(rootfs[AB]\).*/\1/p')"
+
+	case "$rootfsname" in
+	rootfsA) want=0 ;;
+	rootfsB) want=2 ;;
+	*) return 0 ;;
+	esac
+
+	# Fail closed: do not write unless the environment reads back.
+	cur="$(fw_printenv -n update_chk 2>/dev/null)"
+	[ -n "$cur" ] || return 0
+	[ "$cur" = "$want" ] || fw_setenv update_chk "$want"
+}

@@ -31,7 +31,7 @@ define KernelPackage/ltq-vdsl-vr9-mei
   SECTION:=sys
   SUBMENU:=Network Devices
   VARIANT:=vr9
-  DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy) +kmod-ltq-ifxos +kmod-ltq-vectoring
+  DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy||TARGET_intel_mips_xrx200) +kmod-ltq-ifxos +kmod-ltq-vectoring
   FILES:=$(PKG_BUILD_DIR)/src/drv_mei_cpe.ko
   AUTOLOAD:=$(call AutoLoad,50,drv_mei_cpe)
 endef
@@ -64,7 +64,7 @@ define Package/ltq-vdsl-vr9-mei-test
   CATEGORY:=Network
   TITLE:=Lantiq mei driver test tool
   VARIANT:=vr9
-  DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy)
+  DEPENDS:=@(TARGET_lantiq_xrx200||TARGET_lantiq_xrx200_legacy||TARGET_intel_mips_xrx200)
 endef
 
 define Package/ltq-vdsl-vr9-mei-test/description

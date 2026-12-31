@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Date: Mon, 28 Dec 2026 22:40:00 +0000
+Subject: [PATCH] PCI: dwc: intel-gw: keep ports served by an MSI PIC on INTx
+
+When the root port has MSI enabled, it consumes the message writes
+from actual endpoints, and they never reach the PIC: every PIC vector
+shares the one snoop-window address, and once portdrv arms the root
+port's own MSI capability with it, the core terminates all writes to
+that address itself instead of forwarding them to the AHB. Established
+on xRX200 hardware, where it killed every endpoint MSI behind the
+port.
+
+Hide the MSI and MSI-X capabilities on ports that delegate MSI to an
+external PIC (an "msi-parent" reference in the port node), so the port
+services fall back to INTx. This replaces the global PCI fixup the PIC
+driver used to carry, which hit every root port in the system once any
+PIC had probed. The removal lives at the end of host setup rather than
+in probe because a core reset restores the capability list, and the
+resume path runs host setup again.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+ drivers/pci/controller/dwc/pcie-intel-gw.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -649,7 +649,22 @@ static int intel_pcie_host_setup(struct
+ 	/* Enable integrated interrupts */
+ 	regmap_update_bits(pcie->app_regmap, PCIE_APP_IRNEN, pcie->irn_mask,
+ 			   pcie->irn_mask);
++	/*
++	 * A port whose MSIs are terminated by an external PIC (an
++	 * "msi-parent" reference) must not use its own MSI capability:
++	 * every PIC vector shares one message address, and once portdrv
++	 * arms the root port's capability with it, the core consumes the
++	 * endpoints' message writes instead of forwarding them to the AHB
++	 * where the PIC snoops. Hide the capability so the port services
++	 * stay on INTx. This is repeated here rather than done once at
++	 * probe because a core reset restores the capability list.
++	 */
++	if (device_property_present(pci->dev, "msi-parent")) {
++		dw_pcie_remove_capability(pci, PCI_CAP_ID_MSI);
++		dw_pcie_remove_capability(pci, PCI_CAP_ID_MSIX);
++	}
++
+ 
+ 	return 0;
+ 
+ err:

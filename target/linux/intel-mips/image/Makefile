@@ -15,7 +15,13 @@ include $(INCLUDE_DIR)/image.mk
 # matched nothing while DTS_DIR was the parent directory and DEVICE_DTS was a
 # bare name, which is exactly the sort of dependency that fails by not
 # rebuilding.
+ifeq ($(SUBTARGET),xrx500)
 DTS_DIR := $(DTS_DIR)/intel-mips
+else
+# The xRX200 board DTS files live in the target dts/ directory, exactly as
+# they do in target/linux/lantiq.
+DTS_DIR := ../dts
+endif
 
 # AVM urlader's DTB-table scanner needs a lookup table at the kernel
 # entry address. inject_avm_preamble.py finds embedded FDTs in the
@@ -127,6 +133,20 @@ endef
 # recipe that exists and is right for a new device added here.
 define Device/AVM
   DEVICE_VENDOR := AVM
+  # There is no target-wide default to inherit, and the generic MIPS
+  # value is wrong for this family under EVA in any case. The kernel's
+  # arch/mips/intel-mips/Platform sets
+  #   load-$(CONFIG_INTEL_MIPS) = 0xffffffff80500000   (CONFIG_EVA=y path)
+  # CONFIG_INTEL_MIPS in v6.18 selects CPU_MIPS32_3_5_EVA which selects
+  # EVA, so the EVA branch is taken. The 64-bit sign-extended form
+  # truncates to 0x80500000 in OpenWrt's 32-bit KERNEL_LOADADDR makefile
+  # variable: the canonical PHYS_OFFSET 0x20000000 + 0x500000, in KSEG0.
+  # The address is an SoC property shared by GRX350 and GRX550, but it
+  # is set per device rather than at file scope: every image .mk file
+  # is read before any device is evaluated, so file-scope assignments
+  # leak across vendor files in include order.
+  KERNEL_LOADADDR := 0x80500000
+  KERNEL_ENTRY := 0x80500000
   KERNEL := kernel-bin | append-dtb | avm-preamble | eva-single-kernel
   KERNEL_INITRAMFS := $$(KERNEL)
 endef
@@ -173,6 +193,7 @@ endef
 # have to reproduce the VID-header and data offsets the kernel derives from
 # the *probed* chip (mtd->writesize and mtd->subpage_sft), because
 # validate_ec_hdr() compares them and rejects a mismatch.
+ifeq ($(SUBTARGET),xrx500)
 define Device/NAND
   FILESYSTEMS += ubifs
   IMAGES := sysupgrade.bin eva-kernel.bin eva-filesystem.bin
@@ -186,5 +207,39 @@ endef
 # covers both and there is nothing per-board to select at this level.
 DEFAULT_SOC := xrx500
 include seale.mk
+include netgear.mk
+endif
+
+ifeq ($(SUBTARGET),xrx200)
+UBIFS_OPTS := -m 2048 -e 126KiB -c 4096
+
+define Device/NAND
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  SUBPAGESIZE := 512
+  FILESYSTEMS += ubifs
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+
+DEFAULT_SOC := vr9
+include xrx200.mk
+endif
 
 $(eval $(call BuildImage))
+
+define Build/loader-common
+	rm -rf $@.src
+	$(MAKE) -C lzma-loader \
+		PKG_BUILD_DIR="$@.src" \
+		TARGET_DIR="$(dir $@)" LOADER_NAME="$(notdir $@)" \
+		BOARD="$(BOARDNAME)" PLATFORM="lantiq" \
+		LZMA_TEXT_START=0x83000000 \
+		LOADADDR=0x80500000 \
+		$(1) compile loader.bin
+	mv "$@.bin" "$@"
+	rm -rf $@.src
+endef
+
+define Build/loader-kernel
+	$(call Build/loader-common,LOADER_DATA="$@")
+endef

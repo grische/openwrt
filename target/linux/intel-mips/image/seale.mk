@@ -6,21 +6,7 @@
 # share a file because they share the whole EVA image pipeline and the load
 # addresses below; what differs is per-device and lives in the device blocks.
 #
-# KERNEL_LOADADDR / KERNEL_ENTRY. There is no target-wide default to inherit,
-# and the generic MIPS value is wrong for this family under EVA in any case.
-# The kernel's arch/mips/intel-mips/Platform sets
-#   load-$(CONFIG_INTEL_MIPS) = 0xffffffff80500000   (CONFIG_EVA=y path)
-# CONFIG_INTEL_MIPS in v6.18 selects CPU_MIPS32_3_5_EVA which selects
-# EVA, so the EVA branch is taken. The 64-bit sign-extended form
-# 0xffffffff80500000 truncates to 0x80500000 in OpenWrt's 32-bit
-# KERNEL_LOADADDR makefile variable. This matches the canonical PHYS_OFFSET
-# 0x20000000 + 0x500000 offset mapped into KSEG0.
-#
-# Note the address keys off CONFIG_INTEL_MIPS, not off a board: it is an SoC
-# property and GRX350 and GRX550 share it, which is why it sits here at file
-# scope rather than in either device block.
-KERNEL_LOADADDR := 0x80500000
-KERNEL_ENTRY := 0x80500000
+# KERNEL_LOADADDR / KERNEL_ENTRY come from Device/AVM in image/Makefile.
 
 define Device/avm_fritz7560
   $(Device/AVM)

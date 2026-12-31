@@ -54,7 +54,7 @@ FEATURES:=squashfs nand pci usb
 # for the other, and a board-shaped name would have collided the moment the
 # third board arrived, as the 7580 since has: a different board on the same
 # GRX550.
-SUBTARGETS:=xrx500
+SUBTARGETS:=xrx500 xrx200
 
 KERNEL_PATCHVER:=6.18
 

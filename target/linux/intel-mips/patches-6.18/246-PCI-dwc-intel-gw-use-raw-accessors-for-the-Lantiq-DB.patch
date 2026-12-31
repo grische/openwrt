@@ -1,0 +1,40 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: PCI: dwc: intel-gw: use raw accessors for the Lantiq DBI window
+
+The VRX200/ARX300 DBI window presents registers in CPU byte order.
+The lantiq read_dbi/write_dbi ops accessed it with ioread32be(),
+which is only a native access under CONFIG_SWAP_IO_SPACE; without it
+every DBI access is byte-swapped, the root complex is misconfigured
+before link training, and the link never comes up. Use the __raw
+accessors, which are native under either configuration.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/drivers/pci/controller/dwc/pcie-intel-gw.c
++++ b/drivers/pci/controller/dwc/pcie-intel-gw.c
+@@ -739,7 +739,7 @@
+ static u32 lantiq_pcie_read_dbi(struct dw_pcie *pci, void __iomem *base,
+ 				u32 reg, size_t size)
+ {
+-	u32 val = ioread32be(base + ALIGN_DOWN(reg, 4));
++	u32 val = __raw_readl(base + ALIGN_DOWN(reg, 4));
+ 
+ 	if (!IS_ALIGNED(reg, 4) || size != 4) {
+ 		val >>= (BITS_PER_BYTE * (reg & 0x3));
+@@ -756,14 +756,14 @@
+ 
+ 	if (!IS_ALIGNED(reg, 4) || size != 4) {
+ 		u32 shift = (BITS_PER_BYTE * (reg & 0x3));
+-		tmp = ioread32be(base + ALIGN_DOWN(reg, 4));
++		tmp = __raw_readl(base + ALIGN_DOWN(reg, 4));
+ 		tmp &= ~((BIT_ULL(BITS_PER_BYTE * size) - 1) << shift);
+ 		tmp |= val << shift;
+ 	} else {
+ 		tmp = val;
+ 	}
+ 
+-	iowrite32be(tmp, base + ALIGN_DOWN(reg, 4));
++	__raw_writel(tmp, base + ALIGN_DOWN(reg, 4));
+ }
+ 
+ static const struct intel_pcie_soc pcie_data = {

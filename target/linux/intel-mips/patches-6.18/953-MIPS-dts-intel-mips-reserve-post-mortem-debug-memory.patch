@@ -1,0 +1,45 @@
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: [PATCH] MIPS: dts: intel-mips: reserve post-mortem debug memory on the D7000v2
+
+The board resets silently from time to time: no oops on the console,
+straight back to the boot ROM, and RCU_RST_STAT says the watchdog did
+it. The empty pstore and the silent console mean no panic path ever
+ran, so the hang is total; the prime suspect is a CPU load to a stalled
+PCIe/SSX target, which no interrupt can preempt.
+
+A watchdog reset leaves DDR intact. Reserve the last MiB of RAM for
+post-mortem state: a ramoops region, so the console ring and any panic
+dump survive the reset, and a no-map scratch page for breadcrumbs
+written around the suspect register accesses, to name the access that
+was in flight when a CPU hung.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+--- a/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
++++ b/arch/mips/boot/dts/intel-mips/netgear_d7000v2.dts
+@@ -75,6 +75,25 @@
+ 			reg = <0x24a00000 0x800000>;
+ 			no-map;
+ 		};
++
++		/*
++		 * Post-mortem debug space in the last MiB of RAM, which a
++		 * watchdog reset leaves intact. ramoops persists the
++		 * console; the scratch page is for breadcrumbs that name
++		 * the register access in flight when a CPU hangs.
++		 */
++		ramoops@2df00000 {
++			compatible = "ramoops";
++			reg = <0x2df00000 0xe0000>;
++			console-size = <0x40000>;
++			record-size = <0x10000>;
++			pmsg-size = <0x10000>;
++		};
++
++		wdt_scratch: scratch@2dfe0000 {
++			reg = <0x2dfe0000 0x20000>;
++			no-map;
++		};
+ 	};
+ 
+ 	/*

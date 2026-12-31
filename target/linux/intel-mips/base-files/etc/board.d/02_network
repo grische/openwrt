@@ -19,6 +19,65 @@
 board_config_update
 
 case "$(board_name)" in
+netgear,d7000-v2)
+	#
+	# The four case jacks are DSA user ports lan1..lan4. lan4 is the
+	# second switch macro's external port, which the vendor firmware
+	# offers as an Ethernet WAN; DSL is the WAN on this board, so every
+	# jack ships as LAN and a WAN uplink is a runtime nomination.
+	#
+	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+
+	#
+	# The unit MACs live in the raw board_data partition: the LAN
+	# address at offset 0x40 and the DSL address at 0x46, followed by
+	# the serial number. The DSL address is the one the vendor firmware
+	# puts on the VDSL interface, so it is the address the ISP has seen
+	# from that unit. U-Boot's ethaddr variable is not a per-unit
+	# source: it holds the environment's factory default
+	# (00:E0:92:00:01:40), the same on every unit.
+	#
+	# The partition is looked up by label rather than by index, as mtd
+	# numbering shifts with the partition table and the label does not.
+	#
+	bdev=$(find_mtd_chardev "board_data")
+	lanmac=$(hexdump -v -n 6 -s 64 -e '5/1 "%02x:" 1/1 "%02x"' "$bdev" 2>/dev/null)
+	dslmac=$(hexdump -v -n 6 -s 70 -e '5/1 "%02x:" 1/1 "%02x"' "$bdev" 2>/dev/null)
+
+	# Anything unexpected out of the reader leaves the random
+	# addresses in place rather than feeding junk into the network
+	# config. Each address is validated on its own.
+	case "$lanmac" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+		#
+		# Per-device for netifd's default-MAC table and preinit,
+		# per-interface so config_generate() stamps an explicit
+		# macaddr that br-lan adopts; see the 7560 arm for the
+		# mechanics.
+		#
+		ucidef_set_network_device_mac lan1 "$lanmac"
+		ucidef_set_network_device_mac lan2 "$lanmac"
+		ucidef_set_network_device_mac lan3 "$lanmac"
+		ucidef_set_network_device_mac lan4 "$lanmac"
+		ucidef_set_interface_macaddr "lan" "$lanmac"
+		ucidef_set_label_macaddr "$lanmac"
+		;;
+	esac
+
+	#
+	# dsl0 is the PTM interface the vrx320_tc driver creates; without
+	# this it carries the driver's baked-in example address
+	# (00:20:da:86:23:ee), the same on every board the driver runs on.
+	#
+	case "$dslmac" in
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+		ucidef_set_network_device_mac dsl0 "$dslmac"
+		;;
+	esac
+
+	# No wlan entries: the radios are Lantiq WAVE parts with no OpenWrt
+	# driver, as on the 7590 AX.
+	;;
 avm,fritz7560)
 	#
 	# All four front-panel jacks ship as LAN. This board has no WAN

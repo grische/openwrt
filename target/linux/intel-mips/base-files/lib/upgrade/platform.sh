@@ -30,7 +30,8 @@ INTEL_MIPS_KERNEL_SLOTS="kernel0 kernel1"
 
 # head and sha256sum are not in switch_to_ramfs()'s default list, and the
 # readback below cannot run without them.
-RAMFS_COPY_BIN='head sha256sum'
+RAMFS_COPY_BIN='head sha256sum fw_printenv fw_setenv'
+RAMFS_COPY_DATA='/etc/fw_env.config'
 
 # Attach the ubi partition if nothing has attached it yet, and echo the ubi
 # device. Deliberately not nand_attach_ubi(): that one falls back to
@@ -192,6 +193,32 @@ platform_do_upgrade() {
 		done
 
 		nand_do_upgrade_success
+		;;
+	netgear,d7000-v2)
+		# Dual-bank UBI: write the running bank in place. The bank
+		# is named by the boot loader as rootfsname=rootfsA/rootfsB,
+		# on the kernel command line or in the preserved
+		# /chosen/bootloader-args property.
+		local rootfsname bank
+		# sed reads the property's terminating NUL as part of the
+		# line and matches across it, so the property needs no
+		# cleanup first; everything used here is in the ramfs.
+		rootfsname="$(sed -n 's/.*rootfsname=\(rootfs[AB]\).*/\1/p' /proc/cmdline)"
+		[ -n "$rootfsname" ] || rootfsname="$(sed -n \
+			's/.*rootfsname=\(rootfs[AB]\).*/\1/p' \
+			/sys/firmware/devicetree/base/chosen/bootloader-args 2>/dev/null)"
+		bank="${rootfsname#rootfs}"
+		case "$bank" in
+		A|B) ;;
+		*)
+			echo "cannot determine the active bank; refusing to upgrade."
+			nand_do_upgrade_failed
+			;;
+		esac
+		CI_UBIPART="system_sw"
+		CI_KERNPART="kernel$bank"
+		CI_ROOTPART="rootfs$bank"
+		nand_do_upgrade "$1"
 		;;
 	*)
 		echo "sysupgrade is not supported on this board."

@@ -1,0 +1,41 @@
+From 88cd6848aca9228577fba526b7226bc6f36b88f3 Mon Sep 17 00:00:00 2001
+From: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+Date: Tue, 5 Jan 2021 19:46:24 +0100
+Subject: [PATCH 35/39] MIPS: lantiq: xway: update the clock alias' for the
+ generic PCI driver
+
+The generic PCI driver uses the "ctrl" (which has always been the first
+resource) for it's alias. Update the clock alias' so the PCI driver can
+find the clocks.
+
+Signed-off-by: Martin Blumenstingl <martin.blumenstingl@googlemail.com>
+(cherry picked from commit 2b646ca52df7561dc9e2493de9402e80af324657)
+---
+ arch/mips/lantiq/xway/sysctrl.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/mips/lantiq/xway/sysctrl.c b/arch/mips/lantiq/xway/sysctrl.c
+index 4fef9435c2a..4541d91cfce 100644
+--- a/arch/mips/lantiq/xway/sysctrl.c
++++ b/arch/mips/lantiq/xway/sysctrl.c
+@@ -378,7 +378,7 @@ static void clkdev_add_pci(void)
+ 
+ 	/* main pci clock */
+ 	if (clk) {
+-		clk->cl.dev_id = "17000000.pci";
++		clk->cl.dev_id = "1e105400.pci";
+ 		clk->cl.con_id = NULL;
+ 		clk->cl.clk = clk;
+ 		clk->rate = CLOCK_33M;
+@@ -392,7 +392,7 @@ static void clkdev_add_pci(void)
+ 
+ 	/* use internal/external bus clock */
+ 	if (clk_ext) {
+-		clk_ext->cl.dev_id = "17000000.pci";
++		clk_ext->cl.dev_id = "1e105400.pci";
+ 		clk_ext->cl.con_id = "external";
+ 		clk_ext->cl.clk = clk_ext;
+ 		clk_ext->enable = pci_ext_enable;
+-- 
+2.56.1
+
